@@ -1,0 +1,9 @@
+:8080 {
+    handle /jellyfin-share/* {
+        reverse_proxy jellyfin-share:8000
+    }
+
+    handle {
+        reverse_proxy jellyfin:8096
+    }
+}

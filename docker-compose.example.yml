@@ -1,0 +1,44 @@
+# Use one layout at a time. For symlinks, replace BOTH /media mounts with
+# the commented per-user mounts and set LINK_MODE=symlink in .env.
+services:
+  jellyfin:
+    image: ${JELLYFIN_IMAGE:-jellyfin/jellyfin:latest}
+    user: "${PUID:-1000}:${PGID:-1000}"
+    restart: unless-stopped
+    volumes:
+      - ./jellyfin-config:/config
+      - ./jellyfin-cache:/cache
+      - /srv/media:/media:ro
+      # - /mnt/disk-a/alice:/media/alice:ro
+      # - /mnt/disk-b/bob:/media/bob:ro
+      # Prepare this file using the README before enabling it.
+      # - ./web-index.html:/jellyfin/jellyfin-web/index.html:ro
+
+  jellyfin-share:
+    image: ${SHARE_IMAGE:-jellyfin-share:local}
+    build: .
+    user: "${PUID:-1000}:${PGID:-1000}"
+    restart: unless-stopped
+    environment:
+      JELLYFIN_URL: ${JELLYFIN_URL:-http://jellyfin:8096}
+      JELLYFIN_API_KEY: ${JELLYFIN_API_KEY:-}
+      LINK_MODE: ${LINK_MODE:-hardlink}
+      USER_CONFIG: ${USER_CONFIG:?Set USER_CONFIG in .env}
+      STATE_FILE: ${STATE_FILE:-/data/shares.json}
+    volumes:
+      - ./share-data:/data
+      - /srv/media:/media
+      # - /mnt/disk-a/alice:/media/alice
+      # - /mnt/disk-b/bob:/media/bob
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+
+  proxy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "${PROXY_LISTEN:-127.0.0.1}:${PROXY_PORT:-8096}:8080"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro

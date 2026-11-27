@@ -1,0 +1,7 @@
+**
+!Dockerfile
+!requirements.txt
+!app/
+!app/main.py
+!app/static/
+!app/static/client.js
