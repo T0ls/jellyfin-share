@@ -6,26 +6,87 @@ jellyfin-share runs as a Linux Docker sidecar on amd64 and arm64. It places file
 
 ## 1. Prepare your libraries
 
-Create a Movies library and a Shows library for each user. Give each non-admin user access only to their own libraries in **Dashboard → Users → Access**. Disable media deletion for these accounts. The example mounts Jellyfin’s media read-only so Jellyfin cannot modify media or write metadata alongside it. Keep it read-only: in symlink mode Jellyfin would otherwise write the recipient’s metadata into the owner’s folder, and in hardlink mode files Jellyfin adds to a shared folder block unsharing. If you cannot mount it read-only, disable **Save artwork into media folders**, the NFO metadata saver, and saving trickplay images next to media for every library.
+### Jellyfin libraries and users
 
-Use one top-level directory per movie or series. A standalone movie file directly under the movies root also works. Every file in a shared directory, including subtitles and extras, becomes available to the recipient.
+- Give each sharing user two folders of their own: one for movies and one for series. Folder names are free; `USER_CONFIG` maps them.
+- In Jellyfin, create a **Movies** library and a **Shows** library on those folders. In **Dashboard → Users → Access**, give each non-admin user access only to their own two libraries, and disable media deletion for these accounts.
+- Folders of different users must not overlap, and each folder belongs to exactly one configured user. The sidecar refuses to start otherwise.
+- Users who already see each other’s libraries need no sharing. Leave them out of `USER_CONFIG`. They keep using Jellyfin normally and only lose the sharing dialog. Sharing an item with someone who can already see the owner’s library makes it appear twice for them.
+- A library both users read, such as a family library, stays outside `USER_CONFIG`. Its items cannot be shared, and do not need to be.
+
+### Movies
+
+Each movie must sit **directly** in the movies folder, either as a single file or in a folder of its own. Everything in that folder goes to the recipient, so keep private files elsewhere.
 
 ```text
-/srv/media/
-  alice/
-    movies/
-      Example Film (2025)/
-        Example Film (2025).mkv
-    tv/
-      Example Show/
-        Season 01/
-          Example Show S01E01.mkv
-  bob/
-    movies/
-    tv/
+movies/
+  Standalone Film (2020).mkv            ✅ single file in the root
+  Inception (2010)/                     ✅ folder dedicated to one movie
+    Inception (2010).mkv
+    Inception (2010) - 4K.mkv           ✅ alternate versions of the same movie
+    Inception (2010).en.srt             ✅ subtitles, NFO, artwork
+    extras/                             ✅ special features
+      Making of.mkv
 ```
 
-The paths configured in Jellyfin must match the sidecar’s paths exactly. Give the sidecar account read and search access to original media, write and search access to library roots, and write access to its state directory. For hardlinks on Linux, use the media owner’s UID or grant the access required by the host’s protected-hardlink policy. Keep direct write access to these directories limited to trusted operators and media managers.
+Inside a movie folder, additional videos are allowed only in Jellyfin’s extras folders: `extras`, `trailers`, `featurettes`, `behind the scenes`, `deleted scenes`, `interviews`, `scenes`, `samples`, `shorts`, `clips`, `other`, `backdrops`, and `theme-music`. These layouts are rejected, because sharing them would expose other movies:
+
+```text
+movies/
+  Star Wars/                            ❌ one folder holding several movies
+    Episode IV.mkv
+    Episode V.mkv
+  Collection/                           ❌ movie nested one level deeper
+    The Matrix (1999)/
+      The Matrix (1999).mkv
+  Film (2020)/
+    Film (2020).mkv
+    Sequel/                             ❌ video in a subfolder that is not an extras folder
+      Sequel.mkv
+```
+
+Give each movie its own folder directly in the movies folder, and group movies with Jellyfin **Collections** instead of folders.
+
+### Series
+
+Each series must have its own folder **directly** in the series folder, with seasons inside. Sharing a season or an episode shares the whole series.
+
+```text
+tv/
+  Breaking Bad/                         ✅
+    Season 01/
+      Breaking Bad S01E01.mkv
+  Anime/                                ❌ series nested in a container folder
+    One Piece/
+      Season 01/
+```
+
+### Rules for every shared entry
+
+- Shared entries may contain only regular files and folders, no symbolic links.
+- The recipient must not already have an entry with the same name.
+- Only the original owner can share or unshare an entry. Received items cannot be shared onward.
+- The paths configured in Jellyfin must match the sidecar’s paths exactly.
+- Give the sidecar account read and search access to original media, write and search access to library folders, and write access to its state directory. For hardlinks on Linux, use the media owner’s UID or grant the access required by the host’s protected-hardlink policy. Keep direct write access to these directories limited to trusted operators and media managers.
+- Mount media read-only for Jellyfin, as the example does. In symlink mode Jellyfin would otherwise write the recipient’s metadata into the owner’s folder, and in hardlink mode files Jellyfin adds to a shared folder block unsharing. If you cannot, disable **Save artwork into media folders**, the NFO metadata saver, and saving trickplay images next to media for every library.
+- On SELinux hosts such as Fedora and RHEL, add `:z` to the bind mounts.
+
+### Choose hardlinks or symlinks
+
+Hardlinks work only when every user’s folders are on **one filesystem**. Check the device numbers on the host:
+
+```sh
+stat -c '%d %n' /srv/media/alice /srv/media/bob
+```
+
+The same number means one filesystem: use hardlinks, the default. Different numbers, including separate ZFS datasets, mean separate filesystems: set `LINK_MODE=symlink`. With hardlinks across filesystems, sharing fails safely with an `EXDEV` error.
+
+| | Hardlinks (`LINK_MODE=hardlink`) | Symlinks (`LINK_MODE=symlink`) |
+| --- | --- | --- |
+| Storage | One filesystem | Any local filesystems |
+| Mounts | One bind mount of the common parent | One bind mount per user folder, identical in both containers |
+| Episodes added after sharing | Not shared; unshare and share again | Appear automatically |
+| Original deleted | Recipient keeps the files | Share is removed automatically |
 
 ### Hardlinks on one filesystem
 
@@ -33,7 +94,31 @@ Bind mount the common parent directory at `/media` in both containers. Use one b
 
 ### Symlinks across partitions
 
-In both Compose services, replace the `/srv/media:/media` bind mount with the commented per-user bind mounts. Set `LINK_MODE=symlink`. Use the same absolute paths inside Jellyfin and the sidecar so Jellyfin can follow the links.
+Mount each user’s folder in **both** Jellyfin and the sidecar at the same path, so Jellyfin can follow links that point into another user’s folder. Mounting at the host path keeps the links valid on the host too. For example, with two users on separate ZFS datasets:
+
+```text
+/tank/giulio/{movies,series}            dataset 1
+/tank/samu/{movies,series}              dataset 2
+```
+
+```ini
+# .env
+LINK_MODE=symlink
+USER_CONFIG='{"giulio":{"movies":"/tank/giulio/movies","tv":"/tank/giulio/series"},"samu":{"movies":"/tank/samu/movies","tv":"/tank/samu/series"}}'
+```
+
+```yaml
+  jellyfin:
+    volumes:
+      - /tank/giulio:/tank/giulio:ro
+      - /tank/samu:/tank/samu:ro
+  jellyfin-share:
+    volumes:
+      - /tank/giulio:/tank/giulio
+      - /tank/samu:/tank/samu
+```
+
+The `movies` and `tv` keys are fixed; the folder names are not. Usernames are the Jellyfin usernames in lowercase. Point the Jellyfin libraries at the same four paths.
 
 A series directory symlink reflects changes to the episodes inside it. Removing or moving the original entry triggers cleanup after a roughly 1.5-second debounce. For a folder-based movie, cleanup also checks the original movie file. A restart, and a periodic check every 5 minutes, also look for missing originals, which covers changes made remotely to a network filesystem. Use Linux-local storage for timely filesystem events. Watching large libraries needs one inotify watch per directory; if the host limit is reached, the sidecar logs a warning and relies on the periodic check until you raise `fs.inotify.max_user_watches`.
 
