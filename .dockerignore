@@ -1,7 +1,10 @@
+# Allowlist: the build context holds only what the image needs.
 **
 !Dockerfile
 !requirements.txt
-!app/
 !app/main.py
-!app/static/
 !app/static/client.js
+
+# Never ship local caches, even from allowed folders.
+**/__pycache__
+**/*.py[cod]
