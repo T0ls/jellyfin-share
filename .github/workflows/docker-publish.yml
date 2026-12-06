@@ -2,7 +2,7 @@ name: Publish container
 
 on:
   push:
-    branches: [main]
+    branches: [master]
     tags: ['v[0-9]*']
 
 permissions:

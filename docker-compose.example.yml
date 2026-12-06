@@ -42,3 +42,13 @@ services:
       - "${PROXY_LISTEN:-127.0.0.1}:${PROXY_PORT:-8096}:8080"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
+    networks:
+      default:
+        # Fixed address so Jellyfin can trust this proxy's X-Forwarded-For header.
+        ipv4_address: ${PROXY_IP:-172.30.0.10}
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${COMPOSE_SUBNET:-172.30.0.0/24}

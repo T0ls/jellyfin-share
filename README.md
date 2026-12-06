@@ -6,7 +6,7 @@ jellyfin-share runs as a Linux Docker sidecar on amd64 and arm64. It places file
 
 ## 1. Prepare your libraries
 
-Create a Movies library and a Shows library for each user. Give each non-admin user access only to their own libraries in **Dashboard → Users → Access**. Disable media deletion for these accounts. The example mounts Jellyfin’s media read-only so Jellyfin cannot modify media or write metadata alongside it.
+Create a Movies library and a Shows library for each user. Give each non-admin user access only to their own libraries in **Dashboard → Users → Access**. Disable media deletion for these accounts. The example mounts Jellyfin’s media read-only so Jellyfin cannot modify media or write metadata alongside it. Keep it read-only: in symlink mode Jellyfin would otherwise write the recipient’s metadata into the owner’s folder, and in hardlink mode files Jellyfin adds to a shared folder block unsharing. If you cannot mount it read-only, disable **Save artwork into media folders**, the NFO metadata saver, and saving trickplay images next to media for every library.
 
 Use one top-level directory per movie or series. A standalone movie file directly under the movies root also works. Every file in a shared directory, including subtitles and extras, becomes available to the recipient.
 
@@ -35,7 +35,9 @@ Bind mount the common parent directory at `/media` in both containers. Use one b
 
 In both Compose services, replace the `/srv/media:/media` bind mount with the commented per-user bind mounts. Set `LINK_MODE=symlink`. Use the same absolute paths inside Jellyfin and the sidecar so Jellyfin can follow the links.
 
-A series directory symlink reflects changes to the episodes inside it. Removing or moving the original entry triggers cleanup after a roughly 1.5-second debounce. For a folder-based movie, cleanup also checks the original movie file. A restart checks for missing originals again. Use Linux-local storage for timely filesystem events. Changes made remotely to a network filesystem may require a restart to trigger cleanup.
+A series directory symlink reflects changes to the episodes inside it. Removing or moving the original entry triggers cleanup after a roughly 1.5-second debounce. For a folder-based movie, cleanup also checks the original movie file. A restart, and a periodic check every 5 minutes, also look for missing originals, which covers changes made remotely to a network filesystem. Use Linux-local storage for timely filesystem events. Watching large libraries needs one inotify watch per directory; if the host limit is reached, the sidecar logs a warning and relies on the periodic check until you raise `fs.inotify.max_user_watches`.
+
+As a safeguard against unmounted storage, cleanup skips a library root that is empty or unreadable, or where at least 3 shares and more than half of its shares lost their originals at once. The sidecar logs an error instead. If the originals were deleted on purpose, restart once with `ALLOW_MASS_CLEANUP=1` in the sidecar environment, then remove it.
 
 ## 2. Start the services
 
@@ -50,6 +52,8 @@ docker compose -f docker-compose.example.yml up -d jellyfin proxy
 
 Create the media roots for the layout you selected before starting Compose. Visit `http://127.0.0.1:8096` from the Docker host, complete Jellyfin setup, and create the libraries and users. Generate an API key under **Dashboard → API Keys**, then add it to `.env`. Configure both library paths for every participating user.
 
+The example Compose network uses `COMPOSE_SUBNET` and gives the proxy the fixed address `PROXY_IP`. Add that address under **Dashboard → Networking → Known proxies** and restart Jellyfin. Otherwise Jellyfin sees every client as the proxy’s private address and treats remote users as local, bypassing remote-access and bitrate limits. Change both values if the subnet is already used on the host.
+
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `JELLYFIN_URL` | Required | Internal HTTP(S) URL, including a Jellyfin base path if configured |
@@ -59,6 +63,8 @@ Create the media roots for the layout you selected before starting Compose. Visi
 | `STATE_FILE` | `/data/shares.json` | Persistent JSON state, outside the media libraries |
 
 Run one sidecar instance per set of libraries. Back up the state directory with your deployment configuration. Active shares depend on it for ownership and safe removal. Unshare entries before renaming users or moving configured library roots.
+
+The first time a configured username signs in, the sidecar records that Jellyfin account ID in the state file. A different account presenting the same username later, for example after a rename, is refused. If you deliberately recreate a user, stop the sidecar and remove that name from `users` in the state file.
 
 Build locally with the default `SHARE_IMAGE`.
 
@@ -73,7 +79,7 @@ docker compose -f docker-compose.example.yml pull jellyfin-share
 docker compose -f docker-compose.example.yml up -d --no-build jellyfin-share
 ```
 
-Pin both image versions for deployments. The example Caddy proxy listens on the host loopback interface over HTTP. For remote users, route the web client and `/jellyfin-share/*` through the same HTTPS origin. With an existing proxy, send that prefix to the sidecar on port 8000, preserving the prefix and the Authorization header. Keep the sidecar on the private network.
+Pin both image versions for deployments. The sidecar authenticates with the standard `Authorization: MediaBrowser Token="…"` header and the `/Items/{id}` route, so it works when Jellyfin’s legacy authorization is disabled. It requires Jellyfin 10.9 or later. The example Caddy proxy listens on the host loopback interface over HTTP. For remote users, route the web client and `/jellyfin-share/*` through the same HTTPS origin. With an existing proxy, send that prefix to the sidecar on port 8000, preserving the prefix and the Authorization header. Keep the sidecar on the private network.
 
 ## 3. Inject the Web client
 
@@ -113,6 +119,9 @@ The injected client uses Jellyfin Web’s active API client where available, wit
 | Share succeeded but the item is missing in Jellyfin | Confirm library access, filesystem permissions, and absolute symlink paths in the Jellyfin container. Check sidecar logs for update retries and run a library scan if needed. |
 | No sharing button | In your browser, verify that the patched index includes the script and that `/jellyfin-share/client.js` returns JavaScript. Reload and open an item’s details page. |
 | Original hardlinked item is gone | The recipient still has independent filesystem links. If the owner’s item is no longer available in Jellyfin, restore the original path and reindex before unsharing, or have the operator move the recipient’s entry aside. |
+| Sharing reports a filesystem permission error | Run the sidecar with the UID that owns the media, or grant it read and write access. With `fs.protected_hardlinks=1`, hardlinks require ownership of the file or read and write access to it. |
+| Unsharing names unexpected entries | Something wrote into the shared folder, often Jellyfin metadata. Move those entries away, mount media read-only for Jellyfin, and unshare again. |
+| Symlink cleanup is skipped | Check that the owner’s storage is mounted. See the safeguard in the symlink section. |
 | Sidecar refuses to start | Check the environment, mounted roots, state file, and whether another sidecar holds the state lock. Inspect errors before editing or removing any state. |
 
 `GET /health` is a process health check on the internal sidecar port. Share status and changes use `GET` and `POST` on `/jellyfin-share/api/items/{item_id}` with the user’s Jellyfin session in `Authorization: Bearer <token>`. POST takes a JSON body such as `{"recipient":"bob","action":"share"}`. Use `unshare` to remove a share. The API key is reserved for `POST /Library/Media/Updated`; the UI uses session tokens. [Jellyfin’s library update endpoint](https://github.com/jellyfin/jellyfin/blob/master/Jellyfin.Api/Controllers/LibraryController.cs)
@@ -121,6 +130,6 @@ The injected client uses Jellyfin Web’s active API client where available, wit
 
 1. Create the public Docker Hub repository `jellyfin-share` under your account or organization.
 2. Add `DOCKERHUB_USERNAME` as a GitHub Actions repository variable and `DOCKERHUB_TOKEN` as a repository secret with push access.
-3. Push to the default `main` branch to publish the `main` image. Push a SemVer tag such as `v1.0.0` to publish `1.0.0`, `1.0`, and `latest`. Prereleases receive their version tag.
+3. Push to the default `master` branch to publish the `master` image. Push a SemVer tag such as `v1.0.0` to publish `1.0.0`, `1.0`, and `latest`. Prereleases receive their version tag.
 
 The workflow builds a manifest for `linux/amd64` and `linux/arm64`. Consumers can pull a release with `docker pull <dockerhub-user>/jellyfin-share:1.0.0`. Releases use the [MIT License](LICENSE).
