@@ -45,6 +45,23 @@
         return { id, serverId: route.searchParams.get('serverId') };
     }
 
+    // Seasons and episodes share their parent series.
+    const SHAREABLE_TYPES = new Set(['Movie', 'Series', 'Season', 'Episode']);
+
+    async function isShareable(item) {
+        const client = window.ApiClient;
+        if (typeof client?.getItem !== 'function' || typeof client?.getCurrentUserId !== 'function' ||
+            (item.serverId && client.serverId?.() !== item.serverId)) {
+            return true; // Cannot tell locally; the server still validates the item.
+        }
+        try {
+            const details = await client.getItem(client.getCurrentUserId(), item.id);
+            return typeof details?.Type !== 'string' || SHAREABLE_TYPES.has(details.Type);
+        } catch {
+            return true;
+        }
+    }
+
     function sessionToken(item) {
         const client = window.ApiClient;
         if (typeof client?.accessToken === 'function' &&
@@ -146,13 +163,20 @@
     });
 
     let previousRoute;
+    let routeCheck = 0;
     function syncRoute() {
         const current = location.href;
         if (current === previousRoute) return;
         previousRoute = current;
         controller?.abort();
         if (dialog.open) dialog.close();
-        control.style.display = currentItem() ? '' : 'none';
+        control.style.display = 'none';
+        const item = currentItem();
+        if (!item) return;
+        const check = ++routeCheck;
+        isShareable(item).then(shareable => {
+            if (shareable && check === routeCheck) control.style.display = '';
+        });
     }
 
     function mount() {
@@ -160,8 +184,17 @@
         syncRoute();
         window.addEventListener('hashchange', syncRoute);
         window.addEventListener('popstate', syncRoute);
-        // Jellyfin can also navigate with history.pushState without a browser event.
-        window.setInterval(syncRoute, 500);
+        // Jellyfin can also navigate with history.pushState/replaceState, which fire no event.
+        for (const method of ['pushState', 'replaceState']) {
+            const original = history[method];
+            history[method] = function (...args) {
+                const result = original.apply(this, args);
+                queueMicrotask(syncRoute);
+                return result;
+            };
+        }
+        // Fallback for navigation paths not covered above.
+        window.setInterval(syncRoute, 2000);
     }
 
     if (document.readyState === 'loading') {

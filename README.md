@@ -101,13 +101,13 @@ Uncomment the `web-index.html` bind mount in the Compose file and recreate Jelly
 docker compose -f docker-compose.example.yml up -d jellyfin
 ```
 
-For an existing Jellyfin deployment, use the equivalent bind mount or your existing Web script injection mechanism. If a CSP is present, allow the same-origin script and requests. Re-export and patch the index after each Jellyfin upgrade so it references the matching Web assets. Only inject scripts you trust. They run with the privileges of the user’s Jellyfin Web session.
+For an existing Jellyfin deployment, use the equivalent bind mount or your existing Web script injection mechanism. A Jellyfin plugin that injects custom JavaScript into Jellyfin Web avoids patching `index.html` and survives upgrades; point it at the same script tag. If a CSP is present, allow the same-origin script and requests. Re-export and patch the index after each Jellyfin upgrade so it references the matching Web assets. Only inject scripts you trust. They run with the privileges of the user’s Jellyfin Web session.
 
 ## 4. Share and unshare
 
 Sign in to Jellyfin Web as an owner. Open a movie or series details page, select **Manage sharing**, and choose **Share** or **Unshare** beside a recipient. Jellyfin may take time to process the path update. To verify the result, sign in as the recipient in a separate browser profile and open their library.
 
-The injected client uses Jellyfin Web’s active API client where available, with a fallback to the session stored by Jellyfin Web. Web upgrades can change these interfaces or the details route. Native apps can play shared items from their libraries. Sharing controls are provided in the injected Web client.
+The injected client uses Jellyfin Web’s active API client where available, with a fallback to the session stored by Jellyfin Web. Web upgrades can change these interfaces or the details route. The **Manage sharing** button appears only on movie, series, season, and episode pages when Jellyfin Web’s API client can report the item type. Otherwise it appears on every details page and the sidecar rejects other item types. Native apps can play shared items from their libraries. Sharing controls are provided in the injected Web client.
 
 ## Operations and troubleshooting
 
@@ -122,9 +122,24 @@ The injected client uses Jellyfin Web’s active API client where available, wit
 | Sharing reports a filesystem permission error | Run the sidecar with the UID that owns the media, or grant it read and write access. With `fs.protected_hardlinks=1`, hardlinks require ownership of the file or read and write access to it. |
 | Unsharing names unexpected entries | Something wrote into the shared folder, often Jellyfin metadata. Move those entries away, mount media read-only for Jellyfin, and unshare again. |
 | Symlink cleanup is skipped | Check that the owner’s storage is mounted. See the safeguard in the symlink section. |
+| Sidecar refuses to start with `Permission denied` on `/data` or `/media` | On SELinux hosts such as Fedora and RHEL, add `:z` to the sidecar’s and Jellyfin’s bind mounts, for example `./share-data:/data:z`. |
 | Sidecar refuses to start | Check the environment, mounted roots, state file, and whether another sidecar holds the state lock. Inspect errors before editing or removing any state. |
 
-`GET /health` is a process health check on the internal sidecar port. Share status and changes use `GET` and `POST` on `/jellyfin-share/api/items/{item_id}` with the user’s Jellyfin session in `Authorization: Bearer <token>`. POST takes a JSON body such as `{"recipient":"bob","action":"share"}`. Use `unshare` to remove a share. The API key is reserved for `POST /Library/Media/Updated`; the UI uses session tokens. [Jellyfin’s library update endpoint](https://github.com/jellyfin/jellyfin/blob/master/Jellyfin.Api/Controllers/LibraryController.cs)
+`GET /health` is a process health check on the internal sidecar port. Share status and changes use `GET` and `POST` on `/jellyfin-share/api/items/{item_id}` with the user’s Jellyfin session in `Authorization: Bearer <token>`. POST takes a JSON body such as `{"recipient":"bob","action":"share"}`. Use `unshare` to remove a share; unsharing an item that is not shared with that recipient returns 404. The API key is reserved for `POST /Library/Media/Updated`; the UI uses session tokens. [Jellyfin’s library update endpoint](https://github.com/jellyfin/jellyfin/blob/master/Jellyfin.Api/Controllers/LibraryController.cs)
+
+Failed library notifications are retried with exponential backoff, up to one hour between attempts. HTTP 401 or 403 from Jellyfin is logged as an error that points to `JELLYFIN_API_KEY`.
+
+## Development
+
+Base images, GitHub Actions, and Python dependencies are pinned. `requirements.in` lists the direct dependencies and `requirements.txt` locks every resolved version for the image. To update them, install `requirements.in` in a clean Python 3.12 environment and write `pip freeze` to `requirements.txt`.
+
+```sh
+python3 -m venv .venv
+.venv/bin/pip install -r requirements-dev.txt
+.venv/bin/python -m pytest
+```
+
+The tests use temporary directories and a fake Jellyfin API, so they need neither Docker nor a Jellyfin server. The workflow runs them, plus a syntax check of `client.js`, on every pull request and before each publication.
 
 ## Publish to Docker Hub
 

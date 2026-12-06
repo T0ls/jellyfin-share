@@ -19,6 +19,10 @@ services:
     build: .
     user: "${PUID:-1000}:${PGID:-1000}"
     restart: unless-stopped
+    depends_on:
+      jellyfin:
+        # The official Jellyfin image defines its own healthcheck.
+        condition: service_healthy
     environment:
       JELLYFIN_URL: ${JELLYFIN_URL:-http://jellyfin:8096}
       JELLYFIN_API_KEY: ${JELLYFIN_API_KEY:-}
@@ -36,8 +40,11 @@ services:
       - no-new-privileges:true
 
   proxy:
-    image: caddy:2-alpine
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
     restart: unless-stopped
+    depends_on:
+      jellyfin:
+        condition: service_healthy
     ports:
       - "${PROXY_LISTEN:-127.0.0.1}:${PROXY_PORT:-8096}:8080"
     volumes:

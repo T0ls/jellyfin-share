@@ -3,6 +3,7 @@
 import ctypes
 import errno
 import fcntl
+import hmac
 import json
 import logging
 import os
@@ -32,6 +33,8 @@ PREFIX = "/jellyfin-share"
 SWEEP_INTERVAL = 300
 # Refuse to remove this many symlink shares of one library at once unless ALLOW_MASS_CLEANUP=1.
 MASS_CLEANUP_MIN = 3
+# Library notification retries back off exponentially up to this many seconds.
+RETRY_MAX = 3600
 # renameat2 errors meaning the kernel, filesystem, or libc lacks RENAME_NOREPLACE.
 NOREPLACE_UNSUPPORTED = frozenset((errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP, errno.ENOTSUP))
 # Jellyfin's video extensions and extras folder names (Emby.Naming defaults).
@@ -153,6 +156,7 @@ class ShareService:
         self.wake = threading.Event()
         self.http = httpx.Client(timeout=10, trust_env=False)
         self.observer = None
+        self.retries = {}
         self.allow_mass_cleanup = os.getenv("ALLOW_MASS_CLEANUP") == "1"
         self.worker = threading.Thread(target=self.notify, name="library-notifications", daemon=True)
 
@@ -236,7 +240,8 @@ class ShareService:
 
     def jellyfin(self, method, path, token, **kwargs):
         try:
-            return self.http.request(method, self.url + path, headers={"Authorization": f'MediaBrowser Token="{token}"'}, **kwargs)
+            headers = {"Authorization": f'MediaBrowser Token="{token}"'}
+            return self.http.request(method, self.url + path, headers=headers, **kwargs)
         except httpx.RequestError as exc:
             raise HTTPException(502, "Cannot reach Jellyfin") from exc
 
@@ -251,9 +256,16 @@ class ShareService:
                     self.clean_missing()
             with self.lock:
                 updates = dict(self.state["updates"])
+            now = time.monotonic()
+            # Forget backoff for delivered or superseded updates.
+            self.retries = {path: retry for path, retry in self.retries.items()
+                            if updates.get(path) == retry[0]}
             for path, update in updates.items():
                 if self.stop.is_set():
                     return
+                retry = self.retries.get(path)
+                if retry and now < retry[2]:
+                    continue
                 try:
                     response = self.jellyfin("POST", "/Library/Media/Updated", self.api_key,
                                              json={"Updates": [{"Path": path, "UpdateType": update[0]}]})
@@ -266,15 +278,25 @@ class ShareService:
                             except OSError:
                                 self.state["updates"][path] = update
                                 raise
-                except (HTTPException, httpx.HTTPStatusError, OSError):
-                    log.warning("Jellyfin library notification failed and will be retried")
+                    self.retries.pop(path, None)
+                except (HTTPException, httpx.HTTPStatusError, OSError) as exc:
+                    attempts = retry[1] + 1 if retry else 1
+                    delay = min(15 * 2 ** (attempts - 1), RETRY_MAX)
+                    self.retries[path] = (update, attempts, time.monotonic() + delay)
+                    status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
+                    if status in (401, 403):
+                        log.error("Jellyfin rejected the library notification for %s (HTTP %s). "
+                                  "Check JELLYFIN_API_KEY. Retrying in %d seconds", path, status, delay)
+                    elif attempts == 1 or attempts % 5 == 0:
+                        log.warning("Jellyfin library notification for %s failed (%s, attempt %d). "
+                                    "Retrying in %d seconds", path, status or exc, attempts, delay)
 
     def user(self, authorization):
         scheme, _, token = (authorization or "").partition(" ")
         # The token is embedded in Jellyfin's quoted Authorization header, so it must be plain.
         if scheme.lower() != "bearer" or not TOKEN.fullmatch(token):
             raise HTTPException(401, "A Jellyfin session token is required", headers={"WWW-Authenticate": "Bearer"})
-        if token == self.api_key:
+        if hmac.compare_digest(token.encode(), self.api_key.encode()):
             raise HTTPException(401, "A Jellyfin user session is required")
         response = self.jellyfin("GET", "/Users/Me", token)
         if response.status_code in (401, 403, 404):
@@ -731,6 +753,8 @@ def change_share(item_id: str, change: ShareChange, authorization: str | None = 
                         if any(s is share for s in service.state["shares"]):
                             service.remove(share)
                         break
+                else:
+                    raise HTTPException(404, f"This item is not shared with {recipient}")
     except OSError as exc:
         raise filesystem_error(exc) from exc
     return {"shared": change.action == "share"}
