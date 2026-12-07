@@ -1,0 +1,119 @@
+# Plugin API (v1)
+
+The API the Jellyfin plugin (`jellyfin-share-plugin`) uses to forward share operations to this sidecar. This repo owns it: the plugin treats this file as the source of truth.
+
+The Web client API under `/jellyfin-share/api/` (Jellyfin session tokens, reached through the reverse proxy) keeps working unchanged until the plugin replaces it.
+
+## Trust model
+
+- The plugin authenticates the Jellyfin user itself and passes the verified user ID. The sidecar trusts that ID because the request carries the shared token.
+- The sidecar still checks everything else itself: that the user has a personal library, that the item is an original entry inside that library, that the recipient can receive it, and every filesystem invariant. A plugin bug can at most make a user act as another user. It cannot reach paths outside personal libraries.
+- Users, libraries, and item paths are still read from Jellyfin with `JELLYFIN_API_KEY`. Items are looked up as the acting user (`GET /Items/{id}?userId=…`). Jellyfin applies that user's library access to the lookup (verified on 12.4.0), so an item the user cannot see is reported as `item_unavailable`.
+
+## Network and configuration
+
+- Base URL: the plugin's `SidecarUrl`, for example `http://jellyfin-share:8000`. All routes are under `/plugin/v1/`.
+- Reach the sidecar only over the internal network. The example Caddyfile forwards only `/jellyfin-share/*` to the sidecar, so `/plugin/v1/` is not exposed through the proxy. Do not publish the sidecar's port.
+- Shared token: the sidecar reads `PLUGIN_TOKEN`: 32 to 512 characters from `A-Z a-z 0-9 . _ ~ + / = -`, for example `openssl rand -hex 32`. The plugin stores the same value in its configuration. Without `PLUGIN_TOKEN`, every `/plugin/v1/` route answers `503 plugin_api_disabled`. An invalid token stops the sidecar at startup.
+
+## Requests
+
+Every request carries:
+
+| Header | Value |
+|---|---|
+| `Authorization` | `Bearer <PLUGIN_TOKEN>` |
+| `X-Jellyfin-User-Id` | ID of the authenticated Jellyfin user. Item routes only. |
+
+IDs (users and items) are Jellyfin GUIDs, accepted as 32 hex digits (`Guid.ToString("N")`) or in the dashed form, in either case. Responses always use 32 lowercase hex digits.
+
+No route takes a request body. Responses are JSON and carry `Cache-Control: no-store`.
+
+Share and unshare operations are serialized in the sidecar and can take a while for large folders (one hardlink per file). Use a timeout of at least 60 seconds for `PUT` and `DELETE`.
+
+## Endpoints
+
+### `GET /plugin/v1/status`
+
+Checks the token and reports whether the sidecar has loaded users and libraries from Jellyfin. Use it for the plugin's connection test. `GET /health` stays unauthenticated and only reports that the process is running.
+
+```json
+{"apiVersion": 1, "ready": true}
+```
+
+`ready` is `false` until the sidecar has read users and libraries from Jellyfin. Item routes then answer `503 not_ready`.
+
+### `GET /plugin/v1/items/{itemId}`
+
+The share state of an item for the acting user, who must own it. Episodes and seasons resolve to their series.
+
+```json
+{
+  "itemId": "0123456789abcdef0123456789abcdef",
+  "kind": "movie",
+  "recipients": [
+    {"id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "name": "Bob", "shared": true},
+    {"id": "dddddddddddddddddddddddddddddddd", "name": "Carol", "shared": false}
+  ]
+}
+```
+
+- `itemId`: the item that is actually shared (the movie, or the series for an episode or season).
+- `kind`: `movie` or `series`.
+- `recipients`: the users who can receive this kind of item, sorted by name, then anyone the item is still shared with who no longer qualifies (so it can be unshared). `shared` is also `true` while an interrupted unshare is pending, so the owner can retry it.
+
+An error from this route means the user cannot share the item. Hide or disable the share control according to its `code`.
+
+### `PUT /plugin/v1/items/{itemId}/shares/{recipientId}`
+
+Shares the item with the recipient. Answers `200` with the item state, in the same format as `GET`.
+
+The route is idempotent: sharing an item that is already shared, with an intact destination, succeeds without changes.
+
+### `DELETE /plugin/v1/items/{itemId}/shares/{recipientId}`
+
+Removes the share. Answers `200` with the item state.
+
+The route is idempotent: if the item is not shared with the recipient, it answers `200` with the current state. This also holds for a recipient ID that is not a Jellyfin user, so a share with a deleted user can still be removed. Unsharing never checks the folder layout, so items shared before a layout rule existed can still be unshared.
+
+## Errors
+
+Every error has the same body:
+
+```json
+{"code": "not_owner", "message": "The item is outside your personal libraries"}
+```
+
+`code` is stable and meant for code. `message` is English text that can be shown to the user, and it may change.
+
+| HTTP | `code` | Meaning |
+|---|---|---|
+| 400 | `invalid_request` | Malformed item, user, or recipient ID, or a missing `X-Jellyfin-User-Id` |
+| 400 | `unsupported_item` | The item is not a movie, series, season, or episode |
+| 400 | `layout_not_shareable` | Share only: the item's folder is not dedicated to it (several movies in one folder, a movie nested too deep, a series not directly inside the library) |
+| 400 | `invalid_recipient` | The recipient is the acting user, or (share only) not a Jellyfin user |
+| 400 | `no_target_library` | The recipient has no personal library of this kind |
+| 400 | `unsupported_media` | Share only: the item contains entries that cannot be linked (special files, hardlinks across filesystems when `LINK_MODE=hardlink`) |
+| 401 | `unauthorized` | Missing or wrong token |
+| 403 | `not_participant` | The acting user has no personal movie or series library |
+| 403 | `not_owner` | The item is outside the user's personal libraries, or it is a share the user received |
+| 404 | `item_unavailable` | The item does not exist or the user cannot see it |
+| 404 | `original_missing` | Share only: the original media is gone |
+| 405 | `method_not_allowed` | Wrong HTTP method for the route |
+| 409 | `conflict` | The destination already exists, was modified, or changed during the operation. `message` says which. Retrying may help after the cause is fixed |
+| 500 | `filesystem_error` | A filesystem operation failed (permissions, read-only mount, full disk). `message` says what to check |
+| 500 | `internal_error` | Unexpected sidecar error. Details are in the sidecar logs |
+| 502 | `jellyfin_unavailable` | The sidecar cannot reach Jellyfin, or Jellyfin answered unexpectedly |
+| 503 | `not_ready` | Users and libraries have not been read from Jellyfin yet |
+| 503 | `plugin_api_disabled` | `PLUGIN_TOKEN` is not set on the sidecar |
+
+Unknown routes answer `404` with code `not_found`. Treat any other code as a generic error and show its `message`.
+
+## Versioning
+
+The version is in the path. Within v1, the sidecar may add fields to responses and new error codes, so ignore unknown fields. Removing or changing fields, routes, or codes requires `/plugin/v2/`, served alongside v1 until the plugin moves.
+
+## Not in v1
+
+- Library refresh notifications from the plugin. The sidecar still re-reads users and libraries every 5 minutes. A `POST /plugin/v1/refresh` that the plugin calls on library or user events is easy to add when the plugin needs it.
+- Dropping `JELLYFIN_API_KEY`. That would need the plugin to send users, libraries, and item paths, and to notify Jellyfin about new and removed entries itself. It would be a separate version.

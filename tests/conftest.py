@@ -4,6 +4,7 @@ import pytest
 from app import main
 
 ALICE, BOB, ADMIN = "a" * 32, "b" * 32, "c" * 32
+PLUGIN_TOKEN = "p" * 40
 
 
 class FakeJellyfin:
@@ -23,6 +24,7 @@ class FakeJellyfin:
         # Library root that parents movies stored in their own folders.
         self.items = {"f" * 32: {"Type": "CollectionFolder", "Path": "/config/root/default/Movies"}}
         self.requests = []
+        self.hidden = set()  # (user ID, item ID) pairs the user cannot see
         self.refreshed = []
         self.update_status = 204
         self.available = True
@@ -56,8 +58,15 @@ class FakeJellyfin:
             self.refreshed.append(path.split("/")[2])
             return httpx.Response(204)
         if path.startswith("/Items/"):
-            item = self.items.get(path.split("/")[2])
-            return httpx.Response(200, json=item) if item else httpx.Response(404)
+            item_id = main.normalize_id(path.split("/")[2]) or path.split("/")[2]
+            # With the API key, Jellyfin answers as the user named in userId.
+            user_id = request.url.params.get("userId") if token == "api-key" else self.sessions.get(token)
+            if user_id not in self.users:
+                return httpx.Response(401)
+            item = self.items.get(item_id)
+            if not item or (user_id, item_id) in self.hidden:
+                return httpx.Response(404)
+            return httpx.Response(200, json=item)
         if path == "/Library/Refresh":
             self.refreshed.append("library")
             return httpx.Response(204)
@@ -81,12 +90,13 @@ def make_service(media, monkeypatch):
     created = []
     fake = FakeJellyfin(roots)
 
-    def factory(mode="hardlink", targets=None, refresh=True):
+    def factory(mode="hardlink", targets=None, refresh=True, plugin_token=PLUGIN_TOKEN):
         monkeypatch.setenv("JELLYFIN_URL", "http://jellyfin:8096")
         monkeypatch.setenv("JELLYFIN_API_KEY", "api-key")
         monkeypatch.setenv("LINK_MODE", mode)
         monkeypatch.setenv("STATE_FILE", str(tmp_path / "state" / "shares.json"))
         monkeypatch.setenv("TARGET_LIBRARIES", targets or "")
+        monkeypatch.setenv("PLUGIN_TOKEN", plugin_token or "")
         service = main.ShareService()
         service.http = httpx.Client(transport=httpx.MockTransport(fake.handler))
         service.fake = fake

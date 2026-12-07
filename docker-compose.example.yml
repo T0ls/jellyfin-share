@@ -29,6 +29,7 @@ services:
       LINK_MODE: ${LINK_MODE:-auto}
       TARGET_LIBRARIES: ${TARGET_LIBRARIES:-}
       STATE_FILE: ${STATE_FILE:-/data/shares.json}
+      PLUGIN_TOKEN: ${PLUGIN_TOKEN:-}
     volumes:
       - ./share-data:/data
       - /srv/media:/media

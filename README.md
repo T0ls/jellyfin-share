@@ -141,6 +141,7 @@ The example Compose network uses `COMPOSE_SUBNET` and gives the proxy the fixed 
 | `TARGET_LIBRARIES` | Empty | Comma-separated names of the libraries that receive shares, for users with several personal libraries of one type |
 | `LINK_MODE` | `auto` | `auto` picks hardlinks on one filesystem and symlinks otherwise; `hardlink` or `symlink` forces one kind |
 | `STATE_FILE` | `/data/shares.json` | Persistent JSON state, outside the media libraries |
+| `PLUGIN_TOKEN` | Empty | Shared token for the Jellyfin plugin, at least 32 characters (`openssl rand -hex 32`). Empty disables the plugin API |
 
 Run one sidecar instance per set of libraries. Back up the state directory with your deployment configuration. Active shares depend on it for ownership and safe removal. Unshare entries before moving library folders. Users are identified by their Jellyfin account ID, so renaming a user is safe. State files from earlier versions, which named users, are converted automatically on the first start.
 
@@ -263,7 +264,9 @@ The injected client uses Jellyfin Web’s active API client where available, wit
 | Sidecar refuses to start with `Permission denied` on `/data` or `/media` | On SELinux hosts such as Fedora and RHEL, add `:z` to the sidecar’s and Jellyfin’s bind mounts, for example `./share-data:/data:z`. |
 | Sidecar refuses to start | Check the environment, mounted roots, state file, and whether another sidecar holds the state lock. Inspect errors before editing or removing any state. |
 
-`GET /health` is a process health check on the internal sidecar port. Share status and changes use `GET` and `POST` on `/jellyfin-share/api/items/{item_id}` with the user’s Jellyfin session in `Authorization: Bearer <token>`. POST takes a JSON body such as `{"recipient":"bob","action":"share"}`. Use `unshare` to remove a share; unsharing an item that is not shared with that recipient returns 404. The API key is reserved for `POST /Library/Media/Updated`; the UI uses session tokens. [Jellyfin’s library update endpoint](https://github.com/jellyfin/jellyfin/blob/master/Jellyfin.Api/Controllers/LibraryController.cs)
+`GET /health` is a process health check on the internal sidecar port. Share status and changes use `GET` and `POST` on `/jellyfin-share/api/items/{item_id}` with the user’s Jellyfin session in `Authorization: Bearer <token>`. POST takes a JSON body such as `{"recipient":"bob","action":"share"}`. Use `unshare` to remove a share; unsharing an item that is not shared with that recipient returns 404. The API key reads users, libraries, and items, and sends `POST /Library/Media/Updated`; the UI uses session tokens.
+
+The Jellyfin plugin uses a separate API under `/plugin/v1/`, authenticated with `PLUGIN_TOKEN` and described in [docs/plugin-api.md](docs/plugin-api.md). The example proxy does not forward it; only Jellyfin needs to reach it on the private network. [Jellyfin’s library update endpoint](https://github.com/jellyfin/jellyfin/blob/master/Jellyfin.Api/Controllers/LibraryController.cs)
 
 Failed library notifications are retried with exponential backoff, up to one hour between attempts. HTTP 401 or 403 from Jellyfin is logged as an error that points to `JELLYFIN_API_KEY`.
 
