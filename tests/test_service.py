@@ -1,4 +1,5 @@
 import errno
+import logging
 import os
 import shutil
 import time
@@ -7,9 +8,9 @@ import pytest
 from fastapi import HTTPException
 
 from app import main
-from conftest import write
+from conftest import ADMIN, ALICE, BOB, write
 
-ALICE = ("alice", "a" * 32, "tok-alice")
+ALICE_USER = (ALICE, "tok-alice")
 
 
 def item_id(n):
@@ -37,7 +38,7 @@ def test_dedicated_layouts_are_shareable(make_service, media):
     write(tv / "Show" / "Season 01" / "E01.mkv")
     service.fake.items[item_id(3)] = {"Type": "Series", "Path": str(tv / "Show")}
     for n, name in ((1, "Solo.mkv"), (2, "Film"), (3, "Show")):
-        assert service.owner_entry(ALICE, item_id(n), for_share=True)[1].name == name
+        assert service.owner_entry(ALICE_USER, item_id(n), service.directory, for_share=True)[1].name == name
 
 
 @pytest.mark.parametrize("layout, message", [
@@ -63,10 +64,10 @@ def test_shared_containers_are_rejected(make_service, media, layout, message):
         write(tv / "Anime" / "Show" / "E01.mkv")
         service.fake.items[item_id(1)] = {"Type": "Series", "Path": str(tv / "Anime" / "Show")}
     with pytest.raises(HTTPException) as caught:
-        service.owner_entry(ALICE, item_id(1), for_share=True)
+        service.owner_entry(ALICE_USER, item_id(1), service.directory, for_share=True)
     assert caught.value.status_code == 400 and message in caught.value.detail
     # Status and unshare still resolve the entry, so earlier over-shares can be revoked.
-    service.owner_entry(ALICE, item_id(1))
+    service.owner_entry(ALICE_USER, item_id(1), service.directory)
 
 
 # --- Share, unshare, and API behavior -----------------------------------------------------------
@@ -79,10 +80,11 @@ def test_share_and_unshare_round_trip(make_service, media, mode):
     target = roots["bob"]["movies"] / "Film"
     assert change(1, "bob", "share") == {"shared": True}
     assert target.is_symlink() if mode == "symlink" else (target / "Film.mkv").stat().st_nlink == 2
-    assert main.share_status(item_id(1), "Bearer tok-alice")["recipients"] == [{"name": "bob", "shared": True}]
+    assert main.share_status(item_id(1), "Bearer tok-alice")["recipients"] == [
+        {"id": BOB, "name": "Bob", "shared": True}]
     assert change(1, "bob", "unshare") == {"shared": False}
     assert not os.path.lexists(target)
-    assert [u for u, _ in service.state["updates"].values()] == ["Deleted"]
+    assert [update[0] for update in service.state["updates"].values()] == ["Deleted"]
 
 
 def test_unshare_without_share_is_reported(make_service, media):
@@ -141,10 +143,10 @@ def test_fallback_publication(make_service, media, monkeypatch, mode, name):
     service = make_service(mode)
     source = roots["alice"]["movies"] / name
     original = write(source / "Film.mkv") if name == "Film" else write(source)
-    service.create("alice", "bob", "movies", source, original)
+    service.create(ALICE, BOB, "movies", source, original, service.directory)
     share = service.state["shares"][0]
     assert main.identity(roots["bob"]["movies"] / name) == share["snapshot"]["."]
-    assert sorted(p.name for p in roots["bob"]["movies"].iterdir()) == [name]
+    assert sorted(p.name for p in roots["bob"]["movies"].iterdir()) == [main.MARKER, name]
 
 
 def test_fallback_never_replaces_concurrent_entry(make_service, media, monkeypatch):
@@ -162,7 +164,7 @@ def test_fallback_never_replaces_concurrent_entry(make_service, media, monkeypat
 
     service.publish = racing
     with pytest.raises(HTTPException) as caught:
-        service.create("alice", "bob", "movies", source, source / "R.mkv")
+        service.create(ALICE, BOB, "movies", source, source / "R.mkv", service.directory)
     assert caught.value.status_code == 409
     assert (roots["bob"]["movies"] / "Race" / "theirs.txt").read_text() == "keep"
     assert service.state["shares"] == []
@@ -179,12 +181,12 @@ def test_crash_after_link_recovers_as_active(make_service, media, monkeypatch):
 
     service.publish = crash
     with pytest.raises(KeyboardInterrupt):
-        service.create("alice", "bob", "movies", original, original)
+        service.create(ALICE, BOB, "movies", original, original, service.directory)
     service.close()
     service = make_service()
     service.start()
     assert [s["phase"] for s in service.state["shares"]] == ["active"]
-    assert [p.name for p in roots["bob"]["movies"].iterdir()] == ["Crash.mkv"]
+    assert sorted(p.name for p in roots["bob"]["movies"].iterdir()) == [main.MARKER, "Crash.mkv"]
 
 
 # --- M1 / M7: authentication --------------------------------------------------------------------
@@ -192,7 +194,7 @@ def test_crash_after_link_recovers_as_active(make_service, media, monkeypatch):
 def test_standard_authorization_header_and_route(make_service, media):
     _, roots = media
     service = make_service()
-    assert service.user("Bearer tok-alice")[0] == "alice"
+    assert service.user("Bearer tok-alice", service.directory)[0] == ALICE
     request = service.fake.requests[-1]
     assert request.headers["authorization"] == 'MediaBrowser Token="tok-alice"'
     assert "x-emby-token" not in request.headers
@@ -207,19 +209,8 @@ def test_standard_authorization_header_and_route(make_service, media):
 def test_invalid_credentials_are_rejected(make_service, header):
     service = make_service()
     with pytest.raises(HTTPException) as caught:
-        service.user(header)
+        service.user(header, service.directory)
     assert caught.value.status_code == 401
-
-
-def test_username_is_bound_to_first_account(make_service):
-    service = make_service()
-    service.user("Bearer tok-alice")
-    service.fake.sessions["tok-impostor"] = ("ALICE", "e" * 32)
-    with pytest.raises(HTTPException) as caught:
-        service.user("Bearer tok-impostor")
-    assert caught.value.status_code == 403
-    service.close()
-    assert make_service().state["users"] == {"alice": "a" * 32}
 
 
 # --- M2 / M4: symlink cleanup safeguards ---------------------------------------------------------
@@ -230,7 +221,7 @@ def test_symlink_cleanup_safeguards(make_service, media, tmp_path):
     movies = roots["alice"]["movies"]
     for i in range(4):
         write(movies / f"S{i}" / f"S{i}.mkv")
-        service.create("alice", "bob", "movies", movies / f"S{i}", movies / f"S{i}" / f"S{i}.mkv")
+        service.create(ALICE, BOB, "movies", movies / f"S{i}", movies / f"S{i}" / f"S{i}.mkv", service.directory)
     # Unmounted storage: the root is empty.
     shutil.move(movies, tmp_path / "hidden")
     movies.mkdir()
@@ -303,3 +294,142 @@ def test_notifications_back_off_and_recover(make_service, media):
     while service.state["updates"] and time.monotonic() < deadline:
         time.sleep(0.05)
     assert service.state["updates"] == {} and service.retries == {}
+
+
+# --- Auto-configuration from Jellyfin ------------------------------------------------------------
+
+def test_personal_libraries_are_discovered(make_service, media):
+    _, roots = media
+    service = make_service()
+    directory = service.directory
+    assert directory.participants == [ALICE, BOB]  # the all-libraries admin is excluded
+    assert directory.targets[(BOB, "movies")].locations[0] == roots["bob"]["movies"]
+    assert directory.targets[(ALICE, "tv")].locations[0] == roots["alice"]["tv"]
+    with pytest.raises(HTTPException) as caught:
+        service.user("Bearer tok-admin", directory)
+    assert caught.value.status_code == 403
+
+
+def test_library_shared_by_two_users_is_not_personal(make_service, media, caplog):
+    caplog.set_level(logging.INFO, logger="uvicorn.error")
+    tmp_path, _ = media
+    common = tmp_path / "media" / "common"
+    common.mkdir()
+    make_service.fake.add_library("Family", "movies", [common], [ALICE, BOB], 9)
+    service = make_service()
+    assert common not in service.directory.all_roots()
+    assert 'Library "Family" is accessible to Alice, Bob' in caplog.text
+
+
+def test_unmounted_and_overlapping_folders_are_reported(make_service, media, caplog):
+    tmp_path, roots = media
+    fake = make_service.fake
+    fake.add_library("Alice Missing", "movies", [tmp_path / "not-mounted"], [ALICE], 9)
+    fake.add_library("Bob Nested", "movies", [roots["alice"]["movies"] / "nested"], [BOB], 10)
+    (roots["alice"]["movies"] / "nested").mkdir()
+    service = make_service()
+    assert "is not available in this container at the same path" in caplog.text
+    assert "overlap" in caplog.text
+    # Overlapping folders are dropped for both users; Bob still receives in his own library.
+    assert roots["alice"]["movies"] not in service.directory.all_roots()
+    assert service.directory.targets[(BOB, "movies")].locations[0] == roots["bob"]["movies"]
+
+
+@pytest.mark.parametrize("targets, expected", [("", "Alice 4K"), ("alice movies", "Alice Movies")])
+def test_target_library_selection(make_service, media, caplog, targets, expected):
+    tmp_path, roots = media
+    uhd = tmp_path / "media" / "alice" / "4k"
+    uhd.mkdir()
+    make_service.fake.add_library("Alice 4K", "movies", [uhd], [ALICE], 9)
+    service = make_service(targets=targets)
+    folder = {"Alice 4K": uhd, "Alice Movies": roots["alice"]["movies"]}[expected]
+    assert service.directory.targets[(ALICE, "movies")].locations[0] == folder
+    assert ("Set TARGET_LIBRARIES" in caplog.text) == (targets == "")
+    # Owners can still share from any of their libraries.
+    assert set(service.directory.roots(ALICE, "movies")) == {uhd, roots["alice"]["movies"]}
+
+
+def test_unknown_target_library_is_reported(make_service, caplog):
+    make_service(targets="Nope")
+    assert 'TARGET_LIBRARIES names "nope"' in caplog.text
+
+
+def test_not_ready_until_jellyfin_answers(make_service, media):
+    _, roots = media
+    make_service.fake.available = False
+    service = make_service(refresh=False)
+    assert service.refresh() is False
+    with pytest.raises(HTTPException) as caught:
+        main.share_status(item_id(1), "Bearer tok-alice")
+    assert caught.value.status_code == 503
+    make_service.fake.available = True
+    assert service.refresh()
+    movie(service, 1, write(roots["alice"]["movies"] / "Film.mkv"))
+    assert main.share_status(item_id(1), "Bearer tok-alice")["recipients"][0]["id"] == BOB
+
+
+def test_new_user_is_picked_up_on_refresh(make_service, media, tmp_path):
+    service = make_service()
+    carol = "d" * 32
+    folder = tmp_path / "media" / "carol"
+    folder.mkdir()
+    make_service.fake.users[carol] = {"Name": "Carol", "Policy": {"EnabledFolders": []}}
+    make_service.fake.add_library("Carol Movies", "movies", [folder], [carol], 9)
+    assert carol not in service.directory.owned
+    service.refresh()
+    assert service.directory.targets[(carol, "movies")].locations[0] == folder
+
+
+def test_version_1_state_is_migrated(make_service, media):
+    tmp_path, roots = media
+    source = roots["alice"]["movies"] / "Film"
+    target = roots["bob"]["movies"] / "Film"
+    write(source / "Film.mkv")
+    service = make_service()
+    service.create(ALICE, BOB, "movies", source, source / "Film.mkv", service.directory)
+    share = service.state["shares"][0]
+    share.update(owner="alice", recipient="bob")
+    service.state.update(version=1, users={"alice": ALICE})
+    service.save()
+    service.close()
+    service = make_service()
+    assert service.state["version"] == 2 and "users" not in service.state
+    assert (service.state["shares"][0]["owner"], service.state["shares"][0]["recipient"]) == (ALICE, BOB)
+    assert target.exists()
+
+
+def test_recipient_resolved_by_id(make_service, media):
+    _, roots = media
+    make_service()
+    movie(main.app.state.service, 1, write(roots["alice"]["movies"] / "Film.mkv"))
+    assert change(1, BOB, "share") == {"shared": True}
+    with pytest.raises(HTTPException) as caught:
+        change(1, ADMIN, "share")
+    assert caught.value.status_code == 400
+
+
+def test_first_share_into_empty_library_requests_scan(make_service, media):
+    _, roots = media
+    service = make_service()
+    first = write(roots["alice"]["movies"] / "First.mkv")
+    second = write(roots["alice"]["movies"] / "Second.mkv")
+    service.create(ALICE, BOB, "movies", first, first, service.directory)
+    service.create(ALICE, BOB, "movies", second, second, service.directory)
+    library = service.directory.targets[(BOB, "movies")].id
+    refreshes = [update[2] for update in service.state["updates"].values()]
+    assert sorted(refreshes, key=str) == sorted([library, None], key=str)
+    service.worker.start()
+    service.wake.set()
+    deadline = time.monotonic() + 5
+    while service.state["updates"] and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert service.fake.refreshed == ["library"]
+
+
+def test_recipient_folder_keeps_marker_after_last_unshare(make_service, media):
+    _, roots = media
+    service = make_service()
+    movie(service, 1, write(roots["alice"]["movies"] / "Film.mkv"))
+    change(1, "bob", "share")
+    change(1, "bob", "unshare")
+    assert [p.name for p in roots["bob"]["movies"].iterdir()] == [main.MARKER]

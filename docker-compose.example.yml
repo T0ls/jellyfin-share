@@ -27,7 +27,7 @@ services:
       JELLYFIN_URL: ${JELLYFIN_URL:-http://jellyfin:8096}
       JELLYFIN_API_KEY: ${JELLYFIN_API_KEY:-}
       LINK_MODE: ${LINK_MODE:-hardlink}
-      USER_CONFIG: ${USER_CONFIG:?Set USER_CONFIG in .env}
+      TARGET_LIBRARIES: ${TARGET_LIBRARIES:-}
       STATE_FILE: ${STATE_FILE:-/data/shares.json}
     volumes:
       - ./share-data:/data

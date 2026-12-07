@@ -1,6 +1,6 @@
 # jellyfin-share
 
-Share individual movies and TV series between separate personal libraries in Jellyfin. Configured users can manage shares from an item’s details page using their existing Jellyfin session. Opening a season or episode shares its parent series.
+Share individual movies and TV series between separate personal libraries in Jellyfin. Users with a personal library can manage shares from an item’s details page using their existing Jellyfin session. Opening a season or episode shares its parent series.
 
 jellyfin-share runs as a Linux Docker sidecar on amd64 and arm64. It places filesystem links in the recipient’s library and tells Jellyfin to refresh the affected path. The recipient plays the item from their own library.
 
@@ -8,11 +8,16 @@ jellyfin-share runs as a Linux Docker sidecar on amd64 and arm64. It places file
 
 ### Jellyfin libraries and users
 
-- Give each sharing user two folders of their own: one for movies and one for series. Folder names are free; `USER_CONFIG` maps them.
-- In Jellyfin, create a **Movies** library and a **Shows** library on those folders. In **Dashboard → Users → Access**, give each non-admin user access only to their own two libraries, and disable media deletion for these accounts.
-- Folders of different users must not overlap, and each folder belongs to exactly one configured user. The sidecar refuses to start otherwise.
-- Users who already see each other’s libraries need no sharing. Leave them out of `USER_CONFIG`. They keep using Jellyfin normally and only lose the sharing dialog. Sharing an item with someone who can already see the owner’s library makes it appear twice for them.
-- A library both users read, such as a family library, stays outside `USER_CONFIG`. Its items cannot be shared, and do not need to be.
+The sidecar reads users, libraries, and access rights from Jellyfin with the API key. There is no list of users or paths to maintain: set up libraries and access in Jellyfin, and the sidecar follows within 5 minutes, or immediately after a restart.
+
+- A Movies or Shows library is **personal** when exactly one user can access it. Personal libraries are the only ones that can be shared from or into. Folder and library names are free.
+- In **Dashboard → Users → Access**, give each sharing user access to their own libraries only, and disable media deletion for these accounts.
+- Users with **Enable access to all libraries**, typically administrators, already see everything. They neither share nor receive shares.
+- A library that several users can access, such as a family library, is not personal. Its items cannot be shared, and do not need to be. Sharing an item with someone who can already see the owner’s library would make it appear twice for them.
+- Folders of different users must not overlap. Overlapping folders are excluded and reported in the logs.
+- Shares into a user go to their personal library of the matching type. If a user has several personal movie or series libraries, set `TARGET_LIBRARIES` to the comma-separated names of the libraries that receive shares. Without it, the alphabetically first library is used and the logs say so. Owners can share from all of their personal libraries.
+- Every library folder must be mounted in the sidecar at the same path as in Jellyfin. Folders that are missing are reported in the logs.
+- The first share into a folder adds a hidden `.jellyfin-share` file there. Jellyfin skips library folders that look empty, and the file keeps it scanning the folder, so unsharing the last item also removes it from Jellyfin. Leave the file in place.
 
 ### Movies
 
@@ -104,7 +109,6 @@ Mount each user’s folder in **both** Jellyfin and the sidecar at the same path
 ```ini
 # .env
 LINK_MODE=symlink
-USER_CONFIG='{"giulio":{"movies":"/tank/giulio/movies","tv":"/tank/giulio/series"},"samu":{"movies":"/tank/samu/movies","tv":"/tank/samu/series"}}'
 ```
 
 ```yaml
@@ -118,7 +122,7 @@ USER_CONFIG='{"giulio":{"movies":"/tank/giulio/movies","tv":"/tank/giulio/series
       - /tank/samu:/tank/samu
 ```
 
-The `movies` and `tv` keys are fixed; the folder names are not. Usernames are the Jellyfin usernames in lowercase. Point the Jellyfin libraries at the same four paths.
+Point the Jellyfin libraries at the same four paths and give each user access to their own two libraries.
 
 A series directory symlink reflects changes to the episodes inside it. Removing or moving the original entry triggers cleanup after a roughly 1.5-second debounce. For a folder-based movie, cleanup also checks the original movie file. A restart, and a periodic check every 5 minutes, also look for missing originals, which covers changes made remotely to a network filesystem. Use Linux-local storage for timely filesystem events. Watching large libraries needs one inotify watch per directory; if the host limit is reached, the sidecar logs a warning and relies on the periodic check until you raise `fs.inotify.max_user_watches`.
 
@@ -135,21 +139,21 @@ mkdir -p jellyfin-config jellyfin-cache share-data
 docker compose -f docker-compose.example.yml up -d jellyfin proxy
 ```
 
-Create the media roots for the layout you selected before starting Compose. Visit `http://127.0.0.1:8096` from the Docker host, complete Jellyfin setup, and create the libraries and users. Generate an API key under **Dashboard → API Keys**, then add it to `.env`. Configure both library paths for every participating user.
+Create the media roots for the layout you selected before starting Compose. Visit `http://127.0.0.1:8096` from the Docker host, complete Jellyfin setup, and create the libraries and users. Give each user access to their own libraries. Generate an API key under **Dashboard → API Keys**, then add it to `.env`.
 
 The example Compose network uses `COMPOSE_SUBNET` and gives the proxy the fixed address `PROXY_IP`. Add that address under **Dashboard → Networking → Known proxies** and restart Jellyfin. Otherwise Jellyfin sees every client as the proxy’s private address and treats remote users as local, bypassing remote-access and bitrate limits. Change both values if the subnet is already used on the host.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `JELLYFIN_URL` | Required | Internal HTTP(S) URL, including a Jellyfin base path if configured |
-| `JELLYFIN_API_KEY` | Required | Key used to send library change notifications |
-| `USER_CONFIG` | Required | JSON object keyed by lowercase Jellyfin usernames, each with absolute `movies` and `tv` directories |
+| `JELLYFIN_API_KEY` | Required | Key used to read users and libraries and to send library change notifications |
+| `TARGET_LIBRARIES` | Empty | Comma-separated names of the libraries that receive shares, for users with several personal libraries of one type |
 | `LINK_MODE` | `hardlink` | Set to `hardlink` or `symlink` |
 | `STATE_FILE` | `/data/shares.json` | Persistent JSON state, outside the media libraries |
 
-Run one sidecar instance per set of libraries. Back up the state directory with your deployment configuration. Active shares depend on it for ownership and safe removal. Unshare entries before renaming users or moving configured library roots.
+Run one sidecar instance per set of libraries. Back up the state directory with your deployment configuration. Active shares depend on it for ownership and safe removal. Unshare entries before moving library folders. Users are identified by their Jellyfin account ID, so renaming a user is safe. State files from earlier versions, which named users, are converted automatically on the first start.
 
-The first time a configured username signs in, the sidecar records that Jellyfin account ID in the state file. A different account presenting the same username later, for example after a rename, is refused. If you deliberately recreate a user, stop the sidecar and remove that name from `users` in the state file.
+Until the sidecar can read users and libraries from Jellyfin, the sharing dialog reports that sharing is not ready, and the logs show the reason. The sidecar retries every 15 seconds.
 
 Build locally with the default `SHARE_IMAGE`.
 
@@ -256,7 +260,8 @@ The injected client uses Jellyfin Web’s active API client where available, wit
 | Symptom | What to check |
 | --- | --- |
 | Hardlink request returns `EXDEV` | Use one common parent mount on one filesystem. Distinct Docker mounts can produce `EXDEV` even when their device IDs match. Use symlinks across filesystems. |
-| Item falls outside the personal library | Verify the item path in Jellyfin and the paths in `USER_CONFIG`. Shared items are reserved for the original owner to manage. |
+| Item falls outside the personal library | Check that the item’s library is personal, that is accessible to that user only, and that its folders are mounted in the sidecar. The startup logs list each sharing user with their libraries. Shared items are reserved for the original owner to manage. |
+| A user cannot share or receive | The user needs a personal library, and must not have access to all libraries. The logs explain why each library is not used. |
 | Share or unshare returns a conflict | Check whether a destination already exists or has been modified. Move unfamiliar files to a safe location before retrying. |
 | Share succeeded but the item is missing in Jellyfin | Confirm library access, filesystem permissions, and absolute symlink paths in the Jellyfin container. Check sidecar logs for update retries and run a library scan if needed. |
 | No sharing button | Verify that `/jellyfin-share/client.js` returns JavaScript from the address you opened Jellyfin with. Check that the JavaScript Injector script is enabled, or that the patched index includes the script tag. Hard-refresh the page and open a movie or series details page. On other item types the button is hidden. |

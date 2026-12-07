@@ -108,7 +108,7 @@
 
     function renderRecipients(item, recipients, signal) {
         rows.replaceChildren();
-        status.textContent = recipients.length ? '' : 'There are no other configured users.';
+        status.textContent = recipients.length ? '' : 'No other user has a personal library for this item type.';
         for (const recipient of recipients) {
             const row = document.createElement('li');
             const name = document.createElement('span');
@@ -127,7 +127,7 @@
                 status.textContent = 'Updating sharing…';
                 try {
                     const result = await request(item, signal, {
-                        recipient: recipient.name, action: recipient.shared ? 'unshare' : 'share'
+                        recipient: recipient.id ?? recipient.name, action: recipient.shared ? 'unshare' : 'share'
                     });
                     if (signal.aborted) return;
                     recipient.shared = result.shared;

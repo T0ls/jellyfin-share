@@ -15,7 +15,7 @@ import threading
 import time
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
-from typing import Literal
+from typing import Literal, NamedTuple
 from uuid import uuid4
 
 import httpx
@@ -29,6 +29,16 @@ log = logging.getLogger("uvicorn.error")
 TOKEN = re.compile(r"[A-Za-z0-9._~+/=-]{1,512}")
 ITEM_ID = re.compile(r"(?:[a-fA-F0-9]{32}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})")
 PREFIX = "/jellyfin-share"
+# Hidden file kept in folders that receive shares. Jellyfin skips library folders that look empty, which
+# would leave unshared items listed after the last one is removed.
+MARKER = ".jellyfin-share"
+MARKER_TEXT = ("Created by jellyfin-share. It keeps Jellyfin scanning this library folder when it holds no other\n"
+               "media, so unshared items disappear. Leave it in place while anything is shared into this folder.\n")
+# Users and libraries are re-read from Jellyfin this often (seconds).
+REFRESH_INTERVAL = 300
+# Jellyfin library collection types that can be shared, mapped to share kinds.
+COLLECTION_KINDS = {"movies": "movies", "tvshows": "tv"}
+KIND_LABELS = {"movies": "movie", "tv": "series"}
 # Symlink mode: periodic check for missing originals, also when filesystem events are unavailable.
 SWEEP_INTERVAL = 300
 # Refuse to remove this many symlink shares of one library at once unless ALLOW_MASS_CLEANUP=1.
@@ -117,6 +127,149 @@ def filesystem_error(exc):
     return HTTPException(500, f"The sharing service hit a filesystem error ({name}). Check its logs")
 
 
+def normalize_id(value):
+    """Return a Jellyfin GUID as 32 lowercase hex digits, or None."""
+    if isinstance(value, str) and ITEM_ID.fullmatch(value):
+        return value.replace("-", "").lower()
+    return None
+
+
+class Library(NamedTuple):
+    name: str
+    kind: str
+    locations: tuple
+    id: str
+
+
+class Directory:
+    """Sharing configuration derived from Jellyfin users, libraries, and access policies."""
+
+    def __init__(self, users, owned, targets):
+        self.users = users      # every Jellyfin user: id -> name
+        self.owned = owned      # participating user id -> personal libraries
+        self.targets = targets  # (participating user id, kind) -> library that receives shares
+
+    @property
+    def participants(self):
+        return sorted(self.owned, key=lambda user_id: self.users[user_id].casefold())
+
+    def name(self, user_id):
+        return self.users.get(user_id, user_id)
+
+    def roots(self, user_id, kind=None):
+        return [location for library in self.owned.get(user_id, ()) if kind in (None, library.kind)
+                for location in library.locations]
+
+    def all_roots(self):
+        return {root for user_id in self.owned for root in self.roots(user_id)}
+
+    def find(self, value):
+        """Resolve a user by Jellyfin ID or, for older clients, by name."""
+        user_id = normalize_id(value)
+        if user_id in self.users:
+            return user_id
+        matches = [user_id for user_id, name in self.users.items() if name.casefold() == str(value).casefold()]
+        return matches[0] if len(matches) == 1 else None
+
+    def signature(self):
+        return (sorted(self.users.items()),
+                sorted((user_id, [(lib.name, lib.kind, [str(p) for p in lib.locations]) for lib in libraries])
+                       for user_id, libraries in self.owned.items()),
+                sorted((user_id, kind, library.name) for (user_id, kind), library in self.targets.items()))
+
+
+def build_directory(users, folders, target_names, notes):
+    """Derive personal libraries from Jellyfin. Problems are appended to notes as (level, message)."""
+    def note(level, message, *args):
+        notes.append((level, message % args))
+
+    names, access = {}, {}
+    for user in users:
+        user_id, name = normalize_id(user.get("Id")), user.get("Name")
+        policy = user.get("Policy") if isinstance(user.get("Policy"), dict) else {}
+        if not user_id or not isinstance(name, str):
+            continue
+        names[user_id] = name
+        if policy.get("IsDisabled"):
+            continue
+        if policy.get("EnableAllFolders"):
+            note(logging.INFO, "%s can access all libraries, so they neither share nor receive shares", name)
+            continue
+        access[user_id] = {normalize_id(folder) for folder in policy.get("EnabledFolders") or []}
+
+    libraries = {}
+    for folder in folders:
+        kind = COLLECTION_KINDS.get(str(folder.get("CollectionType") or "").lower())
+        name, folder_id = folder.get("Name"), normalize_id(folder.get("ItemId"))
+        if kind is None or not isinstance(name, str) or not folder_id:
+            continue
+        holders = sorted(user_id for user_id, folders_allowed in access.items() if folder_id in folders_allowed)
+        if len(holders) != 1:
+            who = ", ".join(names[user_id] for user_id in holders) or "no user"
+            note(logging.INFO, 'Library "%s" is accessible to %s, so it is not a personal library and is not used '
+                               "for sharing", name, who)
+            continue
+        locations = []
+        for raw in folder.get("Locations") or []:
+            path = Path(raw) if isinstance(raw, str) else None
+            try:
+                usable = path is not None and path.is_absolute() and path.is_dir() and path.resolve() == path
+            except OSError:
+                usable = False
+            if not usable:
+                note(logging.ERROR, 'Library "%s" folder %s is not available in this container at the same path. '
+                                    "Mount it exactly as it is mounted in Jellyfin", name, raw)
+                continue
+            locations.append(path)
+        if locations:
+            libraries.setdefault(holders[0], []).append(
+                Library(name, kind, tuple(dict.fromkeys(locations)), folder_id))
+
+    # Folders of different users must not overlap, or ownership of an entry would be ambiguous.
+    placed = [(user_id, location) for user_id, owned in libraries.items()
+              for library in owned for location in library.locations]
+    conflicts = set()
+    for index, (first_user, first) in enumerate(placed):
+        for second_user, second in placed[index + 1:]:
+            if first == second and first_user == second_user:
+                continue
+            if first.is_relative_to(second) or second.is_relative_to(first):
+                conflicts.update((first, second))
+    if conflicts:
+        note(logging.ERROR, "These library folders overlap and are not used for sharing: %s. "
+                            "Give each personal library its own folder", ", ".join(sorted(map(str, conflicts))))
+
+    owned = {}
+    for user_id, user_libraries in libraries.items():
+        kept = []
+        for library in user_libraries:
+            locations = tuple(location for location in library.locations if location not in conflicts)
+            if locations:
+                kept.append(library._replace(locations=locations))
+        if kept:
+            owned[user_id] = tuple(sorted(kept, key=lambda library: library.name.casefold()))
+
+    wanted = {name.strip().casefold() for name in target_names if name.strip()}
+    targets = {}
+    for user_id, user_libraries in owned.items():
+        for kind in ("movies", "tv"):
+            candidates = [library for library in user_libraries if library.kind == kind]
+            chosen = [library for library in candidates if library.name.casefold() in wanted]
+            pool = chosen or candidates
+            if not pool:
+                continue
+            if len(pool) > 1:
+                note(logging.WARNING, '%s has several %s libraries (%s). Shares to them go to "%s". %s',
+                     names[user_id], KIND_LABELS[kind], ", ".join(library.name for library in pool), pool[0].name,
+                     "List only one of them in TARGET_LIBRARIES" if chosen else
+                     "Set TARGET_LIBRARIES to choose another")
+            targets[(user_id, kind)] = pool[0]
+    personal = {library.name.casefold() for libraries_ in owned.values() for library in libraries_}
+    for name in sorted(wanted - personal):
+        note(logging.WARNING, 'TARGET_LIBRARIES names "%s", which is not a personal movie or series library', name)
+    return Directory(names, owned, targets)
+
+
 class LibraryEvents(FileSystemEventHandler):
     def __init__(self, service):
         self.service = service
@@ -136,11 +289,12 @@ class ShareService:
         if url.scheme not in ("http", "https") or not url.host or url.query or url.fragment:
             raise RuntimeError("JELLYFIN_URL must be an HTTP(S) base URL")
         self.url = str(url).rstrip("/")
-        self.roots = self.load_roots()
+        self.target_names = os.getenv("TARGET_LIBRARIES", "").split(",")
+        if os.getenv("USER_CONFIG"):
+            log.warning("USER_CONFIG is no longer used. Users and libraries are read from Jellyfin; remove it")
+        self.directory = None
+        self.directory_key = None
         self.state_file = Path(os.getenv("STATE_FILE", "/data/shares.json")).absolute()
-        if any(self.state_file.resolve().is_relative_to(root)
-               for libraries in self.roots.values() for root in libraries.values()):
-            raise RuntimeError("STATE_FILE must be outside the media libraries")
         self.state_file.parent.mkdir(parents=True, exist_ok=True)
         self.lock_file = self.state_file.with_name(self.state_file.name + ".lock").open("a")
         try:
@@ -160,56 +314,47 @@ class ShareService:
         self.allow_mass_cleanup = os.getenv("ALLOW_MASS_CLEANUP") == "1"
         self.worker = threading.Thread(target=self.notify, name="library-notifications", daemon=True)
 
-    @staticmethod
-    def load_roots():
-        try:
-            config = json.loads(required("USER_CONFIG"))
-            if not isinstance(config, dict) or not config:
-                raise ValueError("expected a nonempty object")
-            roots = {}
-            all_roots = []
-            for name, libraries in config.items():
-                if not name.strip() or name != name.lower() or name != name.strip():
-                    raise ValueError("usernames must be lowercase and trimmed")
-                if not isinstance(libraries, dict) or set(libraries) != {"movies", "tv"}:
-                    raise ValueError(f"{name} must have movies and tv directories")
-                roots[name] = {}
-                for kind, location in libraries.items():
-                    path = Path(location)
-                    if not path.is_absolute() or path != path.resolve() or not path.is_dir():
-                        raise ValueError(f"{location} must be an existing absolute, canonical directory")
-                    if any(path.is_relative_to(root) or root.is_relative_to(path) for root in all_roots):
-                        raise ValueError("library directories must be distinct and non-overlapping")
-                    roots[name][kind] = path
-                    all_roots.append(path)
-            return roots
-        except (ValueError, TypeError, OSError) as exc:
-            raise RuntimeError(f"Invalid USER_CONFIG: {exc}") from exc
-
     def load_state(self):
         if not self.state_file.exists():
-            return {"version": 1, "shares": [], "updates": {}, "users": {}}
+            return {"version": 2, "shares": [], "updates": {}}
         try:
             state = json.loads(self.state_file.read_text())
-            if state["version"] != 1 or not isinstance(state["shares"], list) or not isinstance(state["updates"], dict):
+            if (state["version"] not in (1, 2) or not isinstance(state["shares"], list)
+                    or not isinstance(state["updates"], dict)):
                 raise ValueError("unsupported state format")
-            users = state.setdefault("users", {})
-            if not isinstance(users, dict) or not all(
-                    isinstance(v, str) and re.fullmatch(r"[a-f0-9]{32}", v) for v in users.values()):
-                raise ValueError("invalid user registrations")
             for share in state["shares"]:
-                source, target = self.paths(share)
-                original = Path(share.get("original", str(source)))
-                if not original.is_relative_to(source) or ".." in original.parts:
-                    raise ValueError("invalid original media path")
-                if (str(source) != share["source"] or str(target) != share["target"]
+                source, target = Path(share["source"]), Path(share["target"])
+                original = Path(share.get("original", share["source"]))
+                if (not source.is_absolute() or not target.is_absolute() or ".." in source.parts
+                        or ".." in target.parts or source.name != share["name"] or target.name != share["name"]
+                        or not original.is_relative_to(source) or ".." in original.parts
+                        or share["kind"] not in ("movies", "tv")
+                        or not isinstance(share["owner"], str) or not isinstance(share["recipient"], str)
                         or share["mode"] not in ("symlink", "hardlink")
                         or share["phase"] not in ("creating", "active", "removing")
                         or not isinstance(share["snapshot"], dict)):
-                    raise ValueError("invalid share or library configuration changed")
+                    raise ValueError("invalid share")
             return state
         except (ValueError, KeyError, TypeError, OSError) as exc:
             raise RuntimeError(f"Cannot load share state: {exc}") from exc
+
+    def migrate_state(self, directory):
+        """Convert version 1 state, which named users, to Jellyfin user IDs. Callers hold the lock."""
+        if self.state["version"] == 2:
+            return
+        registered = self.state.get("users", {})
+        for share in self.state["shares"]:
+            for field in ("owner", "recipient"):
+                value = share[field]
+                user_id = registered.get(value) or directory.find(value)
+                if user_id:
+                    share[field] = user_id
+                else:
+                    log.error("Cannot match the user %s of the share %s to a Jellyfin account", value, share["target"])
+        self.state.pop("users", None)
+        self.state["version"] = 2
+        self.save()
+        log.info("Migrated the share state to Jellyfin user IDs")
 
     def save(self):
         with tempfile.NamedTemporaryFile(mode="w", dir=self.state_file.parent, delete=False) as handle:
@@ -227,14 +372,77 @@ class ShareService:
             finally:
                 temporary.unlink(missing_ok=True)
 
-    def paths(self, share):
-        return (
-            entry(self.roots[share["owner"]][share["kind"]], share["name"]),
-            entry(self.roots[share["recipient"]][share["kind"]], share["name"]),
-        )
+    @staticmethod
+    def paths(share):
+        return Path(share["source"]), Path(share["target"])
 
-    def queue_update(self, path, update_type):
-        self.state["updates"][str(path)] = [update_type, uuid4().hex]
+    def admin_list(self, path):
+        response = self.jellyfin("GET", path, self.api_key)
+        if response.status_code in (401, 403):
+            raise ValueError(f"Jellyfin rejected the API key (HTTP {response.status_code}). Check JELLYFIN_API_KEY")
+        if not response.is_success:
+            raise ValueError(f"Jellyfin answered {path} with HTTP {response.status_code}")
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise ValueError(f"Jellyfin returned invalid JSON for {path}") from exc
+        if not isinstance(data, list) or not all(isinstance(element, dict) for element in data):
+            raise ValueError(f"Jellyfin returned an unexpected response for {path}")
+        return data
+
+    def refresh(self):
+        """Reload users and libraries from Jellyfin. Returns whether a configuration is available."""
+        try:
+            users = self.admin_list("/Users")
+            folders = self.admin_list("/Library/VirtualFolders")
+        except (HTTPException, ValueError) as exc:
+            detail = exc.detail if isinstance(exc, HTTPException) else exc
+            log.error("Cannot read users and libraries from Jellyfin at %s: %s", self.url, detail)
+            return self.directory is not None
+        notes = []
+        directory = build_directory(users, folders, self.target_names, notes)
+        state_dir = self.state_file.parent.resolve()
+        if any(state_dir.is_relative_to(root) for root in directory.all_roots()):
+            log.error("STATE_FILE %s is inside a media library. Store it outside the libraries", self.state_file)
+            return self.directory is not None
+        key = (directory.signature(), tuple(notes))
+        if key != self.directory_key:
+            self.directory_key = key
+            for level, message in notes:
+                log.log(level, message)
+            self.log_directory(directory)
+        with self.lock:
+            previous = self.directory
+            self.directory = directory
+            self.migrate_state(directory)
+        if (previous is None or previous.all_roots() != directory.all_roots()) and self.uses_symlinks():
+            self.restart_observer()
+        return True
+
+    @staticmethod
+    def log_directory(directory):
+        if not directory.owned:
+            log.warning("No user has a personal movie or series library, so nothing can be shared. A library is "
+                        "personal when exactly one user without access to all libraries can access it")
+            return
+        for user_id in directory.participants:
+            parts = []
+            for library in directory.owned[user_id]:
+                receives = directory.targets.get((user_id, library.kind)) == library
+                parts.append(f'"{library.name}" ({KIND_LABELS[library.kind]}'
+                             f'{", receives shares" if receives else ""}): '
+                             + ", ".join(map(str, library.locations)))
+            log.info("Sharing user %s: %s", directory.name(user_id), "; ".join(parts))
+
+    def ready(self):
+        directory = self.directory
+        if directory is None:
+            raise HTTPException(503, "Sharing is not ready: users and libraries could not be read from Jellyfin yet. "
+                                     "Check the sharing service logs")
+        return directory
+
+    def queue_update(self, path, update_type, refresh_library=None):
+        self.state["updates"][str(path)] = [update_type, uuid4().hex, refresh_library]
         self.save()
         self.wake.set()
 
@@ -247,9 +455,14 @@ class ShareService:
 
     def notify(self):
         next_sweep = time.monotonic() + SWEEP_INTERVAL
+        next_refresh = time.monotonic() + REFRESH_INTERVAL
         while not self.stop.is_set():
             self.wake.wait(15)
             self.wake.clear()
+            # Until the first configuration loads, retry on every pass.
+            if self.directory is None or time.monotonic() >= next_refresh:
+                next_refresh = time.monotonic() + REFRESH_INTERVAL
+                self.refresh()
             if time.monotonic() >= next_sweep:
                 next_sweep = time.monotonic() + SWEEP_INTERVAL
                 if self.uses_symlinks():
@@ -270,6 +483,13 @@ class ShareService:
                     response = self.jellyfin("POST", "/Library/Media/Updated", self.api_key,
                                              json={"Updates": [{"Path": path, "UpdateType": update[0]}]})
                     response.raise_for_status()
+                    if len(update) > 2 and update[2]:
+                        # Refreshing only the skipped library does not make Jellyfin re-read it; a library
+                        # scan does. The scan is incremental, and only the first share into an empty folder
+                        # requests it.
+                        response = self.jellyfin("POST", "/Library/Refresh", self.api_key)
+                        response.raise_for_status()
+                        log.info("Requested a Jellyfin library scan: %s was empty before this share", path)
                     with self.lock:
                         if self.state["updates"].get(path) == update:
                             del self.state["updates"][path]
@@ -291,7 +511,7 @@ class ShareService:
                         log.warning("Jellyfin library notification for %s failed (%s, attempt %d). "
                                     "Retrying in %d seconds", path, status or exc, attempts, delay)
 
-    def user(self, authorization):
+    def user(self, authorization, directory):
         scheme, _, token = (authorization or "").partition(" ")
         # The token is embedded in Jellyfin's quoted Authorization header, so it must be plain.
         if scheme.lower() != "bearer" or not TOKEN.fullmatch(token):
@@ -301,29 +521,13 @@ class ShareService:
         response = self.jellyfin("GET", "/Users/Me", token)
         if response.status_code in (401, 403, 404):
             raise HTTPException(401, "Invalid Jellyfin session")
-        user = self.response_object(response)
-        name, user_id = user.get("Name"), user.get("Id")
-        if not isinstance(name, str) or not isinstance(user_id, str) or not ITEM_ID.fullmatch(user_id):
+        user_id = normalize_id(self.response_object(response).get("Id"))
+        if user_id is None:
             raise HTTPException(502, "Jellyfin returned an invalid user")
-        name = name.lower()
-        if name not in self.roots:
-            raise HTTPException(403, "This Jellyfin user is not configured for sharing")
-        account = user_id.replace("-", "").lower()
-        with self.lock:
-            known = self.state.setdefault("users", {})
-            if known.get(name) is None:
-                known[name] = account
-                try:
-                    self.save()
-                except OSError:
-                    del known[name]
-                    raise
-            elif known[name] != account:
-                log.error("Jellyfin account %s presented the username %s, which belongs to account %s",
-                          account, name, known[name])
-                raise HTTPException(403, "This Jellyfin account does not match the account registered for "
-                                         "this username. Ask the operator to review the sharing configuration")
-        return name, user_id, token
+        if user_id not in directory.owned:
+            raise HTTPException(403, "You have no personal movie or series library, so you cannot share. A library "
+                                     "is personal when only you can access it")
+        return user_id, token
 
     @staticmethod
     def response_object(response):
@@ -345,8 +549,8 @@ class ShareService:
             raise HTTPException(404, "Item is unavailable to this Jellyfin user")
         return self.response_object(response)
 
-    def owner_entry(self, user, item_id, for_share=False):
-        owner, user_id, token = user
+    def owner_entry(self, user, item_id, directory, for_share=False):
+        user_id, token = user
         item = self.item(user_id, item_id, token)
         if item.get("Type") in ("Season", "Episode") and item.get("SeriesId"):
             item = self.item(user_id, item["SeriesId"], token)
@@ -355,13 +559,12 @@ class ShareService:
         kind = {"Movie": "movies", "Series": "tv"}.get(item.get("Type"))
         if kind is None:
             raise HTTPException(400, "Only movies and TV series can be shared")
-        base = self.roots[owner][kind]
         raw = item.get("Path")
-        if not isinstance(raw, str):
-            raise HTTPException(403, "The item is outside your personal library")
-        path = Path(raw)
-        if not path.is_relative_to(base) or path == base or ".." in path.parts:
-            raise HTTPException(403, "The item is outside your personal library")
+        path = Path(raw) if isinstance(raw, str) else None
+        base = path and next((root for root in directory.roots(user_id, kind)
+                              if path != root and path.is_relative_to(root)), None)
+        if base is None or ".." in path.parts:
+            raise HTTPException(403, "The item is outside your personal libraries")
         relative = path.relative_to(base).parts
         source = entry(base, relative[0])
         if path.resolve() != path or source.is_symlink():
@@ -463,8 +666,13 @@ class ShareService:
                           share["phase"], share["source"], share["recipient"], detail)
         self.clean_missing()
 
-    def create(self, owner, recipient, kind, source, original):
-        target = entry(self.roots[recipient][kind], source.name)
+    def create(self, owner, recipient, kind, source, original, directory):
+        target_library = directory.targets.get((recipient, kind))
+        if target_library is None:
+            raise HTTPException(400, f"{directory.name(recipient)} has no personal {KIND_LABELS[kind]} library "
+                                     "to receive this share")
+        target_root = target_library.locations[0]
+        target = entry(target_root, source.name)
         self.check_target_root(target)
         for share in list(self.state["shares"]):
             if share["target"] == str(target) and share["phase"] != "active":
@@ -485,6 +693,11 @@ class ShareService:
                      source=str(source), original=str(original), target=str(target), mode=self.mode,
                      phase="creating", snapshot={}, stage=".jellyfin-share-" + uuid4().hex)
         stage = self.stage_path(share)
+        # Jellyfin skips library folders that were empty at its last scan and then ignores path updates
+        # inside them, so the first share into an empty folder also requests a library scan.
+        was_empty = not any(not child.name.startswith(".") for child in target_root.iterdir())
+        with suppress(FileExistsError), open(target_root / MARKER, "x") as marker:
+            marker.write(MARKER_TEXT)
         self.state["shares"].append(share)
         try:
             self.save()
@@ -518,7 +731,7 @@ class ShareService:
             raise
         stage.rmdir()
         share["phase"] = "active"
-        self.queue_update(target, "Created")
+        self.queue_update(target, "Created", target_library.id if was_empty else None)
 
     def publish(self, share, staged, target):
         """Move the staged entry to the target without ever replacing an existing entry."""
@@ -580,9 +793,9 @@ class ShareService:
             for share in self.state["shares"]:
                 if share["mode"] != "symlink" or share["phase"] != "active":
                     continue
-                root = self.roots[share["owner"]][share["kind"]]
-                tracked[root] = tracked.get(root, 0) + 1
                 source, _ = self.paths(share)
+                root = source.parent
+                tracked[root] = tracked.get(root, 0) + 1
                 try:
                     original = Path(share.get("original", str(source)))
                     if not original.exists() or original.resolve() != original:
@@ -620,8 +833,8 @@ class ShareService:
 
     def start(self):
         self.recover()
+        self.refresh()
         if self.uses_symlinks():
-            self.start_observer()
             self.schedule_cleanup()
         self.worker.start()
         self.wake.set()
@@ -629,13 +842,22 @@ class ShareService:
     def uses_symlinks(self):
         return self.mode == "symlink" or any(s["mode"] == "symlink" for s in self.state["shares"])
 
+    def restart_observer(self):
+        previous, self.observer = self.observer, None
+        if previous and previous.is_alive():
+            previous.stop()
+            previous.join()
+        if not self.stop.is_set():
+            self.start_observer()
+
     def start_observer(self):
+        if self.directory is None:
+            return
         observer = Observer()
         handler = LibraryEvents(self)
         try:
-            for libraries in self.roots.values():
-                for root in libraries.values():
-                    observer.schedule(handler, str(root), recursive=True)
+            for root in sorted(self.directory.all_roots()):
+                observer.schedule(handler, str(root), recursive=True)
             observer.start()
         except OSError as exc:
             # Typically ENOSPC from fs.inotify.max_user_watches on large libraries.
@@ -718,33 +940,37 @@ def client():
 @app.get(PREFIX + "/api/items/{item_id}")
 def share_status(item_id: str, authorization: str | None = Header(default=None)):
     service = app.state.service
-    user = service.user(authorization)
-    _, source, _ = service.owner_entry(user, item_id)
+    directory = service.ready()
+    user = service.user(authorization, directory)
+    kind, source, _ = service.owner_entry(user, item_id, directory)
     with service.lock:
         service.check_original(source)
-        return {"recipients": [
-            # An interrupted removal still shows as shared so the owner can retry Unshare.
-            {"name": name, "shared": any(s["source"] == str(source) and s["recipient"] == name
-                                         and s["phase"] in ("active", "removing") for s in service.state["shares"])}
-            for name in sorted(service.roots) if name != user[0]
-        ]}
+        # An interrupted removal still shows as shared so the owner can retry Unshare.
+        shared = {s["recipient"] for s in service.state["shares"]
+                  if s["source"] == str(source) and s["phase"] in ("active", "removing")}
+    candidates = [user_id for user_id in directory.participants
+                  if user_id != user[0] and (user_id, kind) in directory.targets]
+    candidates += sorted(shared - set(candidates), key=lambda user_id: directory.name(user_id).casefold())
+    return {"recipients": [{"id": user_id, "name": directory.name(user_id), "shared": user_id in shared}
+                           for user_id in candidates]}
 
 
 @app.post(PREFIX + "/api/items/{item_id}")
 def change_share(item_id: str, change: ShareChange, authorization: str | None = Header(default=None)):
     service = app.state.service
-    user = service.user(authorization)
+    directory = service.ready()
+    user = service.user(authorization, directory)
     owner = user[0]
-    recipient = change.recipient.lower()
-    if recipient == owner or recipient not in service.roots:
-        raise HTTPException(400, "Choose another configured Jellyfin user")
+    recipient = directory.find(change.recipient)
+    if recipient is None or recipient == owner:
+        raise HTTPException(400, "Choose another Jellyfin user")
     try:
         # Jellyfin lookups and folder checks do not touch share state, so they run outside the lock.
-        kind, source, original = service.owner_entry(user, item_id, for_share=change.action == "share")
+        kind, source, original = service.owner_entry(user, item_id, directory, for_share=change.action == "share")
         with service.lock:
             service.check_original(source)
             if change.action == "share":
-                service.create(owner, recipient, kind, source, original)
+                service.create(owner, recipient, kind, source, original, directory)
             else:
                 for share in list(service.state["shares"]):
                     if share["owner"] == owner and share["source"] == str(source) and share["recipient"] == recipient:
@@ -754,7 +980,7 @@ def change_share(item_id: str, change: ShareChange, authorization: str | None = 
                             service.remove(share)
                         break
                 else:
-                    raise HTTPException(404, f"This item is not shared with {recipient}")
+                    raise HTTPException(404, f"This item is not shared with {directory.name(recipient)}")
     except OSError as exc:
         raise filesystem_error(exc) from exc
     return {"shared": change.action == "share"}
