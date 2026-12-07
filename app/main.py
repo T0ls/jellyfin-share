@@ -336,6 +336,8 @@ class ShareService:
         self.timer = None
         self.stop = threading.Event()
         self.wake = threading.Event()
+        # Set by the plugin when Jellyfin users or libraries change; read by the notification worker.
+        self.refresh_requested = threading.Event()
         self.http = httpx.Client(timeout=10, trust_env=False)
         self.observer = None
         self.retries = {}
@@ -488,8 +490,10 @@ class ShareService:
         while not self.stop.is_set():
             self.wake.wait(15)
             self.wake.clear()
-            # Until the first configuration loads, retry on every pass.
-            if self.directory is None or time.monotonic() >= next_refresh:
+            # Until the first configuration loads, retry on every pass. Refresh requests that arrive
+            # during a refresh trigger exactly one more.
+            if self.directory is None or self.refresh_requested.is_set() or time.monotonic() >= next_refresh:
+                self.refresh_requested.clear()
                 next_refresh = time.monotonic() + REFRESH_INTERVAL
                 self.refresh()
             if time.monotonic() >= next_sweep:
@@ -571,6 +575,11 @@ class ShareService:
         scheme, _, token = (authorization or "").partition(" ")
         if scheme.lower() != "bearer" or not hmac.compare_digest(token.encode(), self.plugin_token.encode()):
             raise ApiError(401, "unauthorized", "Invalid plugin token", headers={"WWW-Authenticate": "Bearer"})
+
+    def request_refresh(self):
+        """Re-read users and libraries soon, in the background. Concurrent requests coalesce."""
+        self.refresh_requested.set()
+        self.wake.set()
 
     def plugin_user(self, user_header, directory):
         """The user the plugin authenticated. Items are then looked up with the API key as this user."""
@@ -1139,6 +1148,14 @@ def plugin_status(authorization: str | None = Header(default=None)):
     service = app.state.service
     service.check_plugin_token(authorization)
     return {"apiVersion": PLUGIN_API_VERSION, "ready": service.directory is not None}
+
+
+@app.post(PLUGIN_PREFIX + "/refresh", status_code=202)
+def plugin_refresh(authorization: str | None = Header(default=None)):
+    service = app.state.service
+    service.check_plugin_token(authorization)
+    service.request_refresh()
+    return {"accepted": True}
 
 
 @app.get(PLUGIN_PREFIX + "/items/{item_id}")

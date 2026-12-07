@@ -43,6 +43,18 @@ Checks the token and reports whether the sidecar has loaded users and libraries 
 
 `ready` is `false` until the sidecar has read users and libraries from Jellyfin. Item routes then answer `503 not_ready`.
 
+### `POST /plugin/v1/refresh`
+
+Asks the sidecar to re-read users and libraries from Jellyfin. Call it after users, their library access, or libraries change. No `X-Jellyfin-User-Id`, no body.
+
+```json
+{"accepted": true}
+```
+
+The route answers `202` at once and the sidecar re-reads in the background as soon as its worker is free, usually within a second. Requests coalesce: while a re-read runs, any number of new requests trigger one more re-read after it. A failed re-read is logged and retried by the sidecar; the plugin is not told. Debounce bursts of events on the plugin side anyway.
+
+The sidecar still re-reads every 5 minutes, which covers missed events and changes outside Jellyfin. Sidecars older than this route answer `404 not_found`.
+
 ### `GET /plugin/v1/items/{itemId}`
 
 The share state of an item for the acting user, who must own it. Episodes and seasons resolve to their series.
@@ -111,9 +123,8 @@ Unknown routes answer `404` with code `not_found`. Treat any other code as a gen
 
 ## Versioning
 
-The version is in the path. Within v1, the sidecar may add fields to responses and new error codes, so ignore unknown fields. Removing or changing fields, routes, or codes requires `/plugin/v2/`, served alongside v1 until the plugin moves.
+The version is in the path. Within v1, the sidecar may add routes, fields in responses, and error codes, so ignore unknown fields and treat `404 not_found` on a route as an older sidecar. Removing or changing fields, routes, or codes requires `/plugin/v2/`, served alongside v1 until the plugin moves.
 
 ## Not in v1
 
-- Library refresh notifications from the plugin. The sidecar still re-reads users and libraries every 5 minutes. A `POST /plugin/v1/refresh` that the plugin calls on library or user events is easy to add when the plugin needs it.
 - Dropping `JELLYFIN_API_KEY`. That would need the plugin to send users, libraries, and item paths, and to notify Jellyfin about new and removed entries itself. It would be a separate version.

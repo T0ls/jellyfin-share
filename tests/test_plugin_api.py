@@ -1,3 +1,5 @@
+import time
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -67,6 +69,7 @@ def test_api_is_disabled_without_token(make_service, client):
     make_service(plugin_token="")
     error(call(client, "GET", "/status", user=None), 503, "plugin_api_disabled")
     error(call(client, "GET", f"/items/{item_id(1)}"), 503, "plugin_api_disabled")
+    error(call(client, "POST", "/refresh", user=None), 503, "plugin_api_disabled")
 
 
 @pytest.mark.parametrize("token", ["short", "x" * 31, "p" * 32 + " spaces"])
@@ -223,3 +226,39 @@ def test_web_client_errors_keep_their_format(film, client):
     assert response.status_code == 403 and response.json() == {"detail": "The item is outside your personal libraries"}
     response = client.get(f"/jellyfin-share/api/items/{item_id(1)}", headers=AUTH)
     assert response.status_code == 401 and "detail" in response.json()
+
+
+# --- Refresh requests ------------------------------------------------------------------------
+
+def test_refresh_request_rereads_jellyfin_in_background(make_service, client, tmp_path):
+    service = make_service()
+    carol = "d" * 32
+    folder = tmp_path / "media" / "carol"
+    folder.mkdir()
+    service.fake.users[carol] = {"Name": "Carol", "Policy": {"EnabledFolders": []}}
+    service.fake.add_library("Carol Movies", "movies", [folder], [carol], 9)
+    service.worker.start()
+
+    response = call(client, "POST", "/refresh", user=None)
+    assert response.status_code == 202 and response.json() == {"accepted": True}
+    assert response.headers["cache-control"] == "no-store"
+    deadline = time.monotonic() + 5
+    while carol not in service.directory.owned and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert carol in service.directory.owned
+    assert not service.refresh_requested.is_set()
+
+
+def test_refresh_requests_coalesce(make_service, client):
+    service = make_service()
+    service.fake.requests.clear()
+    for _ in range(5):
+        assert call(client, "POST", "/refresh", user=None).status_code == 202
+    # The worker is not running: requests only mark a refresh as due, without contacting Jellyfin.
+    assert service.refresh_requested.is_set() and service.fake.requests == []
+
+
+def test_refresh_request_errors(make_service, client):
+    make_service()
+    error(call(client, "POST", "/refresh", user=None, headers={}), 401, "unauthorized")
+    error(call(client, "GET", "/refresh", user=None), 405, "method_not_allowed")
