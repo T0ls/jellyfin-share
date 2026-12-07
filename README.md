@@ -39,7 +39,7 @@ services:
       - /srv/media:/media:ro
 
   jellyfin-share:
-    image: t01s/jellyfin-share:1.0.0
+    image: t01s/jellyfin-share:1.0.1
     user: "1000:1000"
     restart: unless-stopped
     depends_on:
