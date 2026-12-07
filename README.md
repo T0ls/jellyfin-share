@@ -160,7 +160,7 @@ docker compose -f docker-compose.example.yml pull jellyfin-share
 docker compose -f docker-compose.example.yml up -d --no-build jellyfin-share
 ```
 
-Pin both image versions for deployments. The sidecar authenticates with the standard `Authorization: MediaBrowser Token="…"` header and the `/Items/{id}` route, so it works when Jellyfin’s legacy authorization is disabled. It requires Jellyfin 10.9 or later. The example Caddy proxy listens on the host loopback interface over HTTP. For remote users, route the web client and `/jellyfin-share/*` through the same HTTPS origin. With an existing proxy, send that prefix to the sidecar on port 8000, preserving the prefix and the Authorization header. Keep the sidecar on the private network.
+Pin both image versions for deployments. The sidecar authenticates with the standard `Authorization: MediaBrowser Token="…"` header and the `/Items/{id}` route, so it works when Jellyfin’s legacy authorization is disabled. It requires Jellyfin 10.9 or later and is tested with Jellyfin 12.4. The example Caddy proxy listens on the host loopback interface over HTTP. For remote users, route the web client and `/jellyfin-share/*` through the same HTTPS origin. With an existing proxy, send that prefix to the sidecar on port 8000, preserving the prefix and the Authorization header. Keep the sidecar on the private network.
 
 ## 3. Inject the Web client
 
@@ -183,7 +183,7 @@ Third-party plugins run with the full privileges of the Jellyfin server. Review 
    | Plugin | Repository URL |
    | --- | --- |
    | File Transformation | `https://www.iamparadox.dev/jellyfin/plugins/manifest.json` |
-   | JavaScript Injector (Jellyfin 10.11) | `https://raw.githubusercontent.com/n00bcodr/jellyfin-plugins/main/10.11/manifest.json` |
+   | JavaScript Injector (Jellyfin 12.x) | `https://raw.githubusercontent.com/n00bcodr/jellyfin-plugins/main/12/manifest.json` |
 
    For other Jellyfin versions, use the manifest listed in the [JavaScript Injector repository](https://github.com/n00bcodr/Jellyfin-JavaScript-Injector).
 3. In **Dashboard → Plugins → Catalog**, install **File Transformation** and **JavaScript Injector**, then restart Jellyfin.
@@ -264,9 +264,9 @@ The injected client uses Jellyfin Web’s active API client where available, wit
 | Sidecar refuses to start with `Permission denied` on `/data` or `/media` | On SELinux hosts such as Fedora and RHEL, add `:z` to the sidecar’s and Jellyfin’s bind mounts, for example `./share-data:/data:z`. |
 | Sidecar refuses to start | Check the environment, mounted roots, state file, and whether another sidecar holds the state lock. Inspect errors before editing or removing any state. |
 
-`GET /health` is a process health check on the internal sidecar port. Share status and changes use `GET` and `POST` on `/jellyfin-share/api/items/{item_id}` with the user’s Jellyfin session in `Authorization: Bearer <token>`. POST takes a JSON body such as `{"recipient":"bob","action":"share"}`. Use `unshare` to remove a share; unsharing an item that is not shared with that recipient returns 404. The API key reads users, libraries, and items, and sends `POST /Library/Media/Updated`; the UI uses session tokens.
+`GET /health` is a process health check on the internal sidecar port. Share status and changes use `GET` and `POST` on `/jellyfin-share/api/items/{item_id}` with the user’s Jellyfin session in `Authorization: Bearer <token>`. POST takes a JSON body such as `{"recipient":"bob","action":"share"}`. Use `unshare` to remove a share; unsharing an item that is not shared with that recipient returns 404. The API key reads users, libraries, and items, and sends `POST /Library/Media/Updated`; the UI uses session tokens. [Jellyfin’s library update endpoint](https://github.com/jellyfin/jellyfin/blob/master/Jellyfin.Api/Controllers/LibraryController.cs)
 
-The Jellyfin plugin uses a separate API under `/plugin/v1/`, authenticated with `PLUGIN_TOKEN` and described in [docs/plugin-api.md](docs/plugin-api.md). The example proxy does not forward it; only Jellyfin needs to reach it on the private network. [Jellyfin’s library update endpoint](https://github.com/jellyfin/jellyfin/blob/master/Jellyfin.Api/Controllers/LibraryController.cs)
+The Jellyfin plugin uses a separate API under `/plugin/v1/`, authenticated with `PLUGIN_TOKEN` and described in [docs/plugin-api.md](docs/plugin-api.md). The example proxy does not forward it; only Jellyfin needs to reach it on the private network.
 
 Failed library notifications are retried with exponential backoff, up to one hour between attempts. HTTP 401 or 403 from Jellyfin is logged as an error that points to `JELLYFIN_API_KEY`.
 
