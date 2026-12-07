@@ -291,7 +291,8 @@ def test_notifications_back_off_and_recover(make_service, media):
     service.retries["/media/x"] = (service.retries["/media/x"][0], 1, 0)
     service.wake.set()
     deadline = time.monotonic() + 5
-    while service.state["updates"] and time.monotonic() < deadline:
+    # The worker clears the update, then its backoff entry: wait for both.
+    while (service.state["updates"] or service.retries) and time.monotonic() < deadline:
         time.sleep(0.05)
     assert service.state["updates"] == {} and service.retries == {}
 
