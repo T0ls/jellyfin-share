@@ -1,21 +1,23 @@
-# Use one layout at a time: one /media mount for a single filesystem, or the
+# Jellyfin with the Jellyfin Share plugin, and the jellyfin-share sidecar on the internal network.
+# Without the plugin, add the reverse proxy described in the README.
+# Use one media layout at a time: one /media mount for a single filesystem, or the
 # commented per-user mounts in BOTH services when users are on separate disks.
 services:
   jellyfin:
-    image: ${JELLYFIN_IMAGE:-jellyfin/jellyfin:latest}
+    image: ${JELLYFIN_IMAGE:-jellyfin/jellyfin:12.4}
     user: "${PUID:-1000}:${PGID:-1000}"
     restart: unless-stopped
+    ports:
+      - "${JELLYFIN_LISTEN:-127.0.0.1}:${JELLYFIN_PORT:-8096}:8096"
     volumes:
       - ./jellyfin-config:/config
       - ./jellyfin-cache:/cache
       - /srv/media:/media:ro
-      # - /mnt/disk-a/alice:/media/alice:ro
-      # - /mnt/disk-b/bob:/media/bob:ro
-      # Prepare this file using the README before enabling it.
-      # - ./web-index.html:/jellyfin/jellyfin-web/index.html:ro
+      # - /mnt/disk1/alice:/mnt/disk1/alice:ro
+      # - /mnt/disk2/bob:/mnt/disk2/bob:ro
 
   jellyfin-share:
-    image: ${SHARE_IMAGE:-jellyfin-share:local}
+    image: ${SHARE_IMAGE:-t01s/jellyfin-share:1.0.0}
     build: .
     user: "${PUID:-1000}:${PGID:-1000}"
     restart: unless-stopped
@@ -26,37 +28,16 @@ services:
     environment:
       JELLYFIN_URL: ${JELLYFIN_URL:-http://jellyfin:8096}
       JELLYFIN_API_KEY: ${JELLYFIN_API_KEY:-}
+      PLUGIN_TOKEN: ${PLUGIN_TOKEN:-}
       LINK_MODE: ${LINK_MODE:-auto}
       TARGET_LIBRARIES: ${TARGET_LIBRARIES:-}
-      STATE_FILE: ${STATE_FILE:-/data/shares.json}
-      PLUGIN_TOKEN: ${PLUGIN_TOKEN:-}
+    # No ports: only Jellyfin reaches the sidecar, on the Compose network.
     volumes:
       - ./share-data:/data
       - /srv/media:/media
-      # - /mnt/disk-a/alice:/media/alice
-      # - /mnt/disk-b/bob:/media/bob
+      # - /mnt/disk1/alice:/mnt/disk1/alice
+      # - /mnt/disk2/bob:/mnt/disk2/bob
     read_only: true
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
-
-  proxy:
-    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
-    restart: unless-stopped
-    depends_on:
-      jellyfin:
-        condition: service_healthy
-    ports:
-      - "${PROXY_LISTEN:-127.0.0.1}:${PROXY_PORT:-8096}:8080"
-    volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
-    networks:
-      default:
-        # Fixed address so Jellyfin can trust this proxy's X-Forwarded-For header.
-        ipv4_address: ${PROXY_IP:-172.30.0.10}
-
-networks:
-  default:
-    ipam:
-      config:
-        - subnet: ${COMPOSE_SUBNET:-172.30.0.0/24}

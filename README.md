@@ -8,15 +8,14 @@ The image runs on `linux/amd64` and `linux/arm64`, next to Jellyfin.
 
 ## How it works
 
-- **jellyfin-share** (this container) is the only component that writes to media folders. It creates and removes links, and reads users and libraries from Jellyfin with an API key.
-- **A reverse proxy** serves Jellyfin and jellyfin-share on the same address, so Jellyfin Web can reach `/jellyfin-share/*`.
-- **A small script** in Jellyfin Web adds the **Manage sharing** button. It is loaded with a Jellyfin plugin or a patched `index.html`.
+- **jellyfin-share** (this container) is the only component that writes to media folders. It creates and removes links, and reads users and libraries from Jellyfin with an API key. Jellyfin itself mounts media read-only.
+- **The [Jellyfin Share plugin](https://github.com/T0ls/jellyfin-share-plugin)** runs inside Jellyfin. It adds the **Manage sharing** button to Jellyfin Web, checks who is signed in, and forwards share requests to jellyfin-share over the internal Docker network, authenticated with a shared token. It also tells jellyfin-share right away when users or libraries change.
 
-Jellyfin itself mounts media read-only.
+jellyfin-share has no public port: only Jellyfin talks to it.
 
 ## Requirements
 
-- Jellyfin 10.9 or later in Docker. Tested with 12.4.
+- Jellyfin 12.4 or later in Docker, for the plugin. Older Jellyfin versions down to 10.9 work with a reverse proxy instead: see [Without the plugin](#without-the-plugin).
 - Media on Linux-local storage that both containers can mount.
 - One personal library per user and type, as described in [Library layout](#library-layout).
 
@@ -32,13 +31,15 @@ services:
     image: jellyfin/jellyfin:12.4
     user: "1000:1000"
     restart: unless-stopped
+    ports:
+      - "8096:8096"
     volumes:
       - ./jellyfin-config:/config
       - ./jellyfin-cache:/cache
       - /srv/media:/media:ro
 
   jellyfin-share:
-    image: t01s/jellyfin-share:latest
+    image: t01s/jellyfin-share:1.0.0
     user: "1000:1000"
     restart: unless-stopped
     depends_on:
@@ -47,6 +48,7 @@ services:
     environment:
       JELLYFIN_URL: http://jellyfin:8096
       JELLYFIN_API_KEY: ${JELLYFIN_API_KEY}
+      PLUGIN_TOKEN: ${PLUGIN_TOKEN}
     volumes:
       - ./share-data:/data
       - /srv/media:/media
@@ -54,74 +56,52 @@ services:
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
-
-  proxy:
-    image: caddy:2.11.9-alpine
-    restart: unless-stopped
-    depends_on:
-      jellyfin:
-        condition: service_healthy
-    ports:
-      - "127.0.0.1:8096:8080"
-    volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
-    networks:
-      default:
-        ipv4_address: 172.30.0.10
-
-networks:
-  default:
-    ipam:
-      config:
-        - subnet: 172.30.0.0/24
 ```
 
-Next to it, create `Caddyfile`:
-
-```caddyfile
-:8080 {
-    handle /jellyfin-share/* {
-        reverse_proxy jellyfin-share:8000
-    }
-
-    handle {
-        reverse_proxy jellyfin:8096
-    }
-}
-```
-
-With an existing proxy, use the same routing: `/jellyfin-share/*` to `jellyfin-share:8000`, keeping the path and the `Authorization` header, and everything else to Jellyfin. Do not publish port 8000 of jellyfin-share.
-
-The example listens on `127.0.0.1:8096` over HTTP. For remote access, put HTTPS in front of the proxy and serve Jellyfin and `/jellyfin-share/*` from the same address.
+Do not publish a port for jellyfin-share. Jellyfin reaches it at `http://jellyfin-share:8000` on the Compose network.
 
 ### 2. Set up Jellyfin
 
 ```sh
 mkdir -p jellyfin-config jellyfin-cache share-data
-docker compose up -d jellyfin proxy
+echo "PLUGIN_TOKEN=$(openssl rand -hex 32)" > .env
+chmod 600 .env
+docker compose up -d jellyfin
 ```
 
-1. Open `http://127.0.0.1:8096` and complete the Jellyfin setup.
+1. Open `http://<server>:8096` and complete the Jellyfin setup.
 2. Create the users and their personal libraries. See [Library layout](#library-layout).
-3. Under **Dashboard → Networking → Known proxies**, add `172.30.0.10`, the proxy’s address, then restart Jellyfin. Without it, Jellyfin sees every client as the proxy and treats remote users as local. If `172.30.0.0/24` is already in use on your host, change the subnet and the address in both places.
-4. Under **Dashboard → API Keys**, create a key for jellyfin-share.
+3. Under **Dashboard → API Keys**, create a key for jellyfin-share and add it to `.env`:
+
+   ```sh
+   echo 'JELLYFIN_API_KEY=<your key>' >> .env
+   ```
 
 ### 3. Start jellyfin-share
 
-Put the API key in a `.env` file next to `compose.yaml`:
-
 ```sh
-echo 'JELLYFIN_API_KEY=<your key>' > .env
-chmod 600 .env
 docker compose up -d jellyfin-share
 docker compose logs jellyfin-share
 ```
 
 The log lists each user who can share and their libraries, and explains why any library is not used.
 
-### 4. Add the button to Jellyfin Web
+### 4. Install the plugin
 
-Load the script with one of the two methods in [Web client](#web-client), then open a movie you own and look for **Manage sharing** in the bottom-right corner.
+1. In **Dashboard → Plugins → Repositories**, add a repository with the URL:
+
+   ```text
+   https://github.com/T0ls/jellyfin-share-plugin/releases/latest/download/manifest.json
+   ```
+2. In **Dashboard → Plugins → Catalog**, install **Jellyfin Share**, then restart Jellyfin.
+3. In **Dashboard → Plugins → Jellyfin Share**, set:
+   - **Sidecar URL**: `http://jellyfin-share:8000`
+   - **Plugin token**: the `PLUGIN_TOKEN` value from `.env`
+
+   Save, then select **Test connection**. It must report that the sidecar is reachable and ready.
+4. Reload Jellyfin Web with Ctrl+F5, open a movie you own, and look for **Manage sharing** in the bottom-right corner.
+
+Third-party plugins run with the full privileges of the Jellyfin server. The plugin is open source; review it before installing.
 
 ## Configuration
 
@@ -129,16 +109,18 @@ Load the script with one of the two methods in [Web client](#web-client), then o
 | --- | --- | --- |
 | `JELLYFIN_URL` | Required | Jellyfin’s address on the Docker network, including its base path if you set one |
 | `JELLYFIN_API_KEY` | Required | Jellyfin API key, used to read users and libraries and to notify Jellyfin of changes |
+| `PLUGIN_TOKEN` | Empty | Token shared with the plugin: 32 to 512 characters, for example `openssl rand -hex 32`. Empty disables the plugin connection |
 | `LINK_MODE` | `auto` | `auto` uses hardlinks on one filesystem and symlinks otherwise. `hardlink` or `symlink` forces one kind |
 | `TARGET_LIBRARIES` | Empty | For users with several personal libraries of one type: comma-separated names of the libraries that receive shares |
 | `STATE_FILE` | `/data/shares.json` | Share state. Keep it on a volume outside the media folders |
 | `ALLOW_MASS_CLEANUP` | Empty | Set to `1` for one restart to allow removing many symlink shares at once. See [Symlinks](#symlinks) |
-| `PLUGIN_TOKEN` | Empty | Shared token for the upcoming jellyfin-share Jellyfin plugin. Leave empty |
 
 | Path | Description |
 | --- | --- |
 | `/data` | State directory. Back it up: active shares depend on it for safe removal |
 | Media folders | Mounted read-write, at exactly the same paths as in Jellyfin |
+
+Anyone with `PLUGIN_TOKEN` can act as any user towards jellyfin-share, so keep it private and keep port 8000 off public networks.
 
 Run the container as the user that owns the media. The image needs no capabilities and works with a read-only root filesystem. On SELinux hosts such as Fedora and RHEL, add `:z` to the bind mounts, for example `./share-data:/data:z`. Unshare items before moving library folders.
 
@@ -146,7 +128,7 @@ Run the container as the user that owns the media. The image needs no capabiliti
 
 ## Library layout
 
-jellyfin-share reads users, libraries, and access rights from Jellyfin. Changes made in Jellyfin are picked up within 5 minutes, or at the next restart.
+jellyfin-share reads users, libraries, and access rights from Jellyfin. With the plugin, changes made in Jellyfin apply within seconds. Without it, or for changes outside Jellyfin, within 5 minutes or at the next restart.
 
 ### Personal libraries
 
@@ -248,23 +230,68 @@ When an original is moved or deleted, its symlink shares are removed within seco
 
 Large libraries may exceed the host’s inotify limit. The log then says so, and removals fall back to the 5-minute check until you raise `fs.inotify.max_user_watches`.
 
-## Web client
+## Usage
 
-The **Manage sharing** button is a script served by jellyfin-share at `/jellyfin-share/client.js`. Load it into Jellyfin Web with one of these methods, not both. Only load scripts you trust: they run with the user’s Jellyfin session.
+Sign in to Jellyfin Web, open a movie or series you own, select **Manage sharing**, and choose **Share** or **Unshare** next to a user. Jellyfin may take a moment to show the change in the recipient’s library.
 
-### Option A: JavaScript Injector (recommended)
+Sharing is managed from Jellyfin Web in a browser. Recipients can watch shared items in any Jellyfin app.
 
-This survives Jellyfin upgrades. It needs two third-party Jellyfin plugins, which run with the server’s full privileges.
+## Without the plugin
 
-1. In **Dashboard → Plugins → Repositories**, add:
+For Jellyfin versions before 12.4, or to avoid the plugin, a reverse proxy serves Jellyfin and jellyfin-share on one address, and a script loaded into Jellyfin Web adds the button. `PLUGIN_TOKEN` is not needed.
 
-   | Plugin | Repository URL |
-   | --- | --- |
-   | File Transformation | `https://www.iamparadox.dev/jellyfin/plugins/manifest.json` |
-   | JavaScript Injector (Jellyfin 12.x) | `https://raw.githubusercontent.com/n00bcodr/jellyfin-plugins/main/12/manifest.json` |
+### Reverse proxy
 
-   For other Jellyfin versions, use the manifest listed in the [JavaScript Injector repository](https://github.com/n00bcodr/Jellyfin-JavaScript-Injector).
-2. In **Dashboard → Plugins → Catalog**, install both, then restart Jellyfin.
+Remove the `ports` of the `jellyfin` service and add a proxy to `compose.yaml`:
+
+```yaml
+  proxy:
+    image: caddy:2.11.9-alpine
+    restart: unless-stopped
+    depends_on:
+      jellyfin:
+        condition: service_healthy
+    ports:
+      - "8096:8080"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+    networks:
+      default:
+        ipv4_address: 172.30.0.10
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+```
+
+Next to it, create `Caddyfile`:
+
+```caddyfile
+:8080 {
+    handle /jellyfin-share/* {
+        reverse_proxy jellyfin-share:8000
+    }
+
+    handle {
+        reverse_proxy jellyfin:8096
+    }
+}
+```
+
+With an existing proxy, use the same routing: `/jellyfin-share/*` to `jellyfin-share:8000`, keeping the path and the `Authorization` header, and everything else to Jellyfin.
+
+Under **Dashboard → Networking → Known proxies**, add `172.30.0.10`, then restart Jellyfin. Without it, Jellyfin sees every client as the proxy and treats remote users as local. If `172.30.0.0/24` is already in use on your host, change the subnet and the address in both places.
+
+### Load the button
+
+Load `/jellyfin-share/client.js` into Jellyfin Web with one of these methods, not both. Only load scripts you trust: they run with the user’s Jellyfin session.
+
+**Option A: JavaScript Injector.** This survives Jellyfin upgrades. It needs two third-party plugins.
+
+1. In **Dashboard → Plugins → Repositories**, add `https://www.iamparadox.dev/jellyfin/plugins/manifest.json` (File Transformation) and the JavaScript Injector manifest for your Jellyfin version, listed in the [JavaScript Injector repository](https://github.com/n00bcodr/Jellyfin-JavaScript-Injector).
+2. In **Dashboard → Plugins → Catalog**, install **File Transformation** and **JavaScript Injector**, then restart Jellyfin.
 3. In the **JavaScript Injector** settings, add this script, enable it, and save:
 
    ```js
@@ -279,44 +306,25 @@ This survives Jellyfin upgrades. It needs two third-party Jellyfin plugins, whic
    ```
 
    Paste this loader, not the contents of `client.js`. The script must load from `/jellyfin-share/client.js` to find jellyfin-share.
-4. Reload Jellyfin Web with Ctrl+F5.
 
-### Option B: Patch `index.html`
-
-Use this if you cannot install plugins. Redo it after **every** Jellyfin upgrade: an outdated `index.html` breaks Jellyfin Web. Pin the Jellyfin image version.
-
-1. Copy the page out of the running container:
-
-   ```sh
-   docker compose cp jellyfin:/jellyfin/jellyfin-web/index.html ./web-index.html
-   ```
-2. Add the script before `</body>`:
-
-   ```sh
-   sed -i 's|</body>|<script defer src="/jellyfin-share/client.js"></script></body>|' web-index.html
-   grep -c 'jellyfin-share/client.js' web-index.html    # must print 1
-   ```
-3. Add `- ./web-index.html:/jellyfin/jellyfin-web/index.html:ro` to Jellyfin’s volumes and run `docker compose up -d jellyfin`.
-
-### Check
+**Option B: Patch `index.html`.** Redo it after **every** Jellyfin upgrade: an outdated `index.html` breaks Jellyfin Web.
 
 ```sh
-curl -s http://127.0.0.1:8096/jellyfin-share/client.js | head -1
+docker compose cp jellyfin:/jellyfin/jellyfin-web/index.html ./web-index.html
+sed -i 's|</body>|<script defer src="/jellyfin-share/client.js"></script></body>|' web-index.html
+grep -c 'jellyfin-share/client.js' web-index.html    # must print 1
 ```
 
-It must print `/* Add share controls to Jellyfin Web item details pages. */`. HTML or nothing means the proxy does not route `/jellyfin-share/*` to jellyfin-share.
+Then add `- ./web-index.html:/jellyfin/jellyfin-web/index.html:ro` to Jellyfin’s volumes and run `docker compose up -d jellyfin`.
 
-## Usage
-
-Sign in to Jellyfin Web, open a movie or series you own, select **Manage sharing**, and choose **Share** or **Unshare** next to a user. Jellyfin may take a moment to show the change in the recipient’s library.
-
-Sharing is managed from Jellyfin Web in a browser. Recipients can watch shared items in any Jellyfin app.
+To check either method, `curl -s http://<server>:8096/jellyfin-share/client.js | head -1` must print `/* Add share controls to Jellyfin Web item details pages. */`. HTML or nothing means the proxy does not route `/jellyfin-share/*` to jellyfin-share.
 
 ## Troubleshooting
 
 | Problem | What to check |
 | --- | --- |
-| No **Manage sharing** button | `/jellyfin-share/client.js` must load from the address you open Jellyfin with (see [Check](#check)). Check that the script is enabled, then reload with Ctrl+F5. The button appears only on movie, series, season, and episode pages. |
+| No **Manage sharing** button | With the plugin: **Test connection** must succeed and **Load the sharing client in Jellyfin Web** must be enabled in its settings. Without it: see the check in [Load the button](#load-the-button). Then reload with Ctrl+F5. The button appears only on movie, series, season, and episode pages. |
+| **Test connection** fails | The sidecar URL must be `http://jellyfin-share:8000` with both containers on the same Compose network, and the token must match `PLUGIN_TOKEN` exactly. Restart jellyfin-share after changing `.env`. |
 | “Sharing is not ready” | jellyfin-share cannot read users and libraries from Jellyfin. The log says why, usually a wrong `JELLYFIN_URL` or `JELLYFIN_API_KEY`. It retries every 15 seconds. |
 | A user cannot share or receive | The user needs a personal library and must not have access to all libraries. The log explains why each library is not used. |
 | “The item is outside your personal libraries” | The library must be accessible to that user only, and its folders mounted in jellyfin-share at the same path as in Jellyfin. |
@@ -326,8 +334,8 @@ Sharing is managed from Jellyfin Web in a browser. Recipients can watch shared i
 | Unsharing lists unexpected files | Something, often Jellyfin metadata, wrote into the shared folder. Move those files away, mount media read-only for Jellyfin, and unshare again. |
 | Shared item missing in Jellyfin | Check the recipient’s library access, file permissions, and that symlink targets exist at the same path inside the Jellyfin container. Run a library scan. |
 | Symlink cleanup skipped | Check that the owner’s storage is mounted. See [Symlinks](#symlinks). |
-| Container does not start | Read the log. Common causes: missing variables, an unmounted media folder, or another jellyfin-share instance using the same state file. Do not edit the state file by hand. |
+| Container does not start | Read the log. Common causes: missing variables, an invalid `PLUGIN_TOKEN`, an unmounted media folder, or another jellyfin-share instance using the same state file. Do not edit the state file by hand. |
 
 ## License
 
-[MIT](LICENSE)
+MIT
