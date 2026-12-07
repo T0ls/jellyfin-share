@@ -31,6 +31,7 @@ services:
       PLUGIN_TOKEN: ${PLUGIN_TOKEN:-}
       LINK_MODE: ${LINK_MODE:-auto}
       TARGET_LIBRARIES: ${TARGET_LIBRARIES:-}
+      TZ: ${TZ:-UTC}
     # No ports: only Jellyfin reaches the sidecar, on the Compose network.
     volumes:
       - ./share-data:/data

@@ -4,6 +4,7 @@
 !requirements.txt
 !app/main.py
 !app/static/client.js
+!app/logging.json
 
 # Never ship local caches, even from allowed folders.
 **/__pycache__

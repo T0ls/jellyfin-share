@@ -49,6 +49,7 @@ services:
       JELLYFIN_URL: http://jellyfin:8096
       JELLYFIN_API_KEY: ${JELLYFIN_API_KEY}
       PLUGIN_TOKEN: ${PLUGIN_TOKEN}
+      TZ: Europe/Rome              # your time zone, for log timestamps
     volumes:
       - ./share-data:/data
       - /srv/media:/media
@@ -113,6 +114,7 @@ Third-party plugins run with the full privileges of the Jellyfin server. The plu
 | `LINK_MODE` | `auto` | `auto` uses hardlinks on one filesystem and symlinks otherwise. `hardlink` or `symlink` forces one kind |
 | `TARGET_LIBRARIES` | Empty | For users with several personal libraries of one type: comma-separated names of the libraries that receive shares |
 | `STATE_FILE` | `/data/shares.json` | Share state. Keep it on a volume outside the media folders |
+| `TZ` | `UTC` | Time zone of log timestamps, for example `Europe/Rome` |
 | `ALLOW_MASS_CLEANUP` | Empty | Set to `1` for one restart to allow removing many symlink shares at once. See [Symlinks](#symlinks) |
 
 | Path | Description |
