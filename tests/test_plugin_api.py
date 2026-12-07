@@ -65,11 +65,9 @@ def test_wrong_token_is_rejected(make_service, client, headers):
         assert response.headers["www-authenticate"] == "Bearer"
 
 
-def test_api_is_disabled_without_token(make_service, client):
-    make_service(plugin_token="")
-    error(call(client, "GET", "/status", user=None), 503, "plugin_api_disabled")
-    error(call(client, "GET", f"/items/{item_id(1)}"), 503, "plugin_api_disabled")
-    error(call(client, "POST", "/refresh", user=None), 503, "plugin_api_disabled")
+def test_missing_token_stops_startup(make_service):
+    with pytest.raises(RuntimeError, match="PLUGIN_TOKEN"):
+        make_service(plugin_token="")
 
 
 @pytest.mark.parametrize("token", ["short", "x" * 31, "p" * 32 + " spaces"])
@@ -141,10 +139,12 @@ def test_episode_resolves_to_series(make_service, media, client):
     assert (roots["bob"]["tv"] / "Show" / "Season 01" / "E01.mkv").exists()
 
 
-def test_web_client_sees_plugin_shares(film, client):
-    call(client, "PUT", f"/items/{item_id(1)}/shares/{BOB}")
-    response = client.get(f"/jellyfin-share/api/items/{item_id(1)}", headers={"Authorization": "Bearer tok-alice"})
-    assert response.json() == {"recipients": [{"id": BOB, "name": "Bob", "shared": True}]}
+def test_session_token_api_is_gone(film, client):
+    for method in ("GET", "POST"):
+        response = client.request(method, f"/jellyfin-share/api/items/{item_id(1)}",
+                                  headers={"Authorization": "Bearer tok-alice"})
+        assert response.status_code == 404
+    assert client.get("/jellyfin-share/client.js").status_code == 200
 
 
 # --- Errors ----------------------------------------------------------------------------------
@@ -174,7 +174,8 @@ def test_unknown_recipient(film, client):
     error(call(client, "PUT", f"/items/{item_id(1)}/shares/{'9' * 32}"), 400, "invalid_recipient")
     # Nothing to unshare, so the idempotent delete succeeds.
     assert call(client, "DELETE", f"/items/{item_id(1)}/shares/{'9' * 32}").status_code == 200
-    error(call(client, "PUT", f"/items/{item_id(1)}/shares/{ADMIN}"), 400, "no_target_library")
+    # The admin already opens every library, so they never receive.
+    error(call(client, "PUT", f"/items/{item_id(1)}/shares/{ADMIN}"), 400, "invalid_recipient")
 
 
 def test_ownership_errors(film, client):
@@ -219,13 +220,6 @@ def test_unknown_route_uses_error_format(make_service, client):
     make_service()
     error(call(client, "GET", "/nothing"), 404, "not_found")
     error(call(client, "POST", f"/items/{item_id(1)}"), 405, "method_not_allowed")
-
-
-def test_web_client_errors_keep_their_format(film, client):
-    response = client.get(f"/jellyfin-share/api/items/{item_id(1)}", headers={"Authorization": "Bearer tok-bob"})
-    assert response.status_code == 403 and response.json() == {"detail": "The item is outside your personal libraries"}
-    response = client.get(f"/jellyfin-share/api/items/{item_id(1)}", headers=AUTH)
-    assert response.status_code == 401 and "detail" in response.json()
 
 
 # --- Refresh requests ------------------------------------------------------------------------

@@ -3,20 +3,6 @@
     'use strict';
 
     if (document.getElementById('jellyfin-share-control')) return;
-    // The sidecar's own API, used only when the Jellyfin plugin is not installed. It is reachable when this
-    // script was loaded from the sidecar through the reverse proxy, at /jellyfin-share/client.js.
-    const script = document.currentScript;
-    const legacyBase = (() => {
-        try {
-            const url = new URL('./api/items/', script?.src);
-            return url.origin === location.origin && /\/jellyfin-share\/api\/items\/$/.test(url.pathname) ? url : null;
-        } catch {
-            return null;
-        }
-    })();
-    // 'plugin' or 'legacy' once the first request shows whether the plugin is installed.
-    let api = legacyBase ? null : 'plugin';
-
     const control = document.createElement('button');
     control.id = 'jellyfin-share-control';
     control.type = 'button';
@@ -121,33 +107,14 @@
         const token = sessionToken(item);
         // Tokens are placed in a quoted header value, so they must be plain.
         if (!token || !/^[A-Za-z0-9._~+/=-]+$/.test(token)) throw new Error('Sign in to Jellyfin to manage sharing.');
-        if (api !== 'legacy') {
-            const path = `JellyfinShare/Items/${encodeURIComponent(item.id)}` +
-                (change ? `/Shares/${encodeURIComponent(change.recipient.id)}` : '');
-            const { response, payload } = await send(pluginUrl(item, path), {
-                method: change ? (change.share ? 'PUT' : 'DELETE') : 'GET',
-                headers: { Authorization: `MediaBrowser Token="${token}"` }
-            }, signal);
-            // Jellyfin answers unknown routes without an error code: the plugin is not installed.
-            const missing = response.status === 404 && typeof payload?.code !== 'string';
-            if (!missing || !legacyBase) {
-                if (!response.ok || !Array.isArray(payload?.recipients)) throw failure(response, payload);
-                api = 'plugin';
-                return payload;
-            }
-            api = 'legacy';
-        }
-        const { response, payload } = await send(new URL(item.id, legacyBase), {
-            method: change ? 'POST' : 'GET',
-            headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-            body: change ? JSON.stringify({
-                recipient: change.recipient.id ?? change.recipient.name, action: change.share ? 'share' : 'unshare'
-            }) : undefined
+        const path = `JellyfinShare/Items/${encodeURIComponent(item.id)}` +
+            (change ? `/Shares/${encodeURIComponent(change.recipient.id)}` : '');
+        const { response, payload } = await send(pluginUrl(item, path), {
+            method: change ? (change.share ? 'PUT' : 'DELETE') : 'GET',
+            headers: { Authorization: `MediaBrowser Token="${token}"` }
         }, signal);
-        if (!response.ok || !payload) throw failure(response, payload);
-        if (!change) return payload;
-        // The legacy API answers changes with {shared} only.
-        return { recipients: [{ ...change.recipient, shared: payload.shared }] };
+        if (!response.ok || !Array.isArray(payload?.recipients)) throw failure(response, payload);
+        return payload;
     }
 
     let controller;
@@ -157,7 +124,7 @@
 
     function renderRecipients(item, recipients, signal) {
         rows.replaceChildren();
-        status.textContent = recipients.length ? '' : 'No other user has a personal library for this item type.';
+        status.textContent = recipients.length ? '' : 'No other user can receive this item.';
         for (const recipient of recipients) {
             const row = document.createElement('li');
             const name = document.createElement('span');

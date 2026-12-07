@@ -1,5 +1,4 @@
 # Jellyfin with the Jellyfin Share plugin, and the jellyfin-share sidecar on the internal network.
-# Without the plugin, add the reverse proxy described in the README.
 # Use one media layout at a time: one /media mount for a single filesystem, or the
 # commented per-user mounts in BOTH services when users are on separate disks.
 services:
@@ -30,7 +29,6 @@ services:
       JELLYFIN_API_KEY: ${JELLYFIN_API_KEY:-}
       PLUGIN_TOKEN: ${PLUGIN_TOKEN:-}
       LINK_MODE: ${LINK_MODE:-auto}
-      TARGET_LIBRARIES: ${TARGET_LIBRARIES:-}
       TZ: ${TZ:-UTC}
     # No ports: only Jellyfin reaches the sidecar, on the Compose network.
     volumes:

@@ -1,6 +1,6 @@
 # jellyfin-share
 
-Share individual movies and TV series between personal libraries in Jellyfin.
+Share individual movies and TV series between users’ libraries in Jellyfin.
 
 <p align="center">
   <img src="https://img.shields.io/github/last-commit/T0ls/jellyfin-share/master?logo=semantic-release&logoColor=white&label=Last%20Updated&labelColor=black&color=AA5CC3&cacheSeconds=3600" alt="Last Updated">
@@ -13,22 +13,22 @@ Share individual movies and TV series between personal libraries in Jellyfin.
   <img alt="Jellyfin Share" src="https://raw.githubusercontent.com/T0ls/jellyfin-share/master/images/jellyfin-share.png" width="80%">
 </p>
 
-Each user keeps their own library. From a movie or series page, its owner selects **Manage sharing** and shares it with another user. jellyfin-share places a filesystem link to the item in the recipient’s library and tells Jellyfin to pick it up, so the recipient plays it from their own library, in any Jellyfin app. Unsharing removes the link. Opening a season or an episode shares the whole series.
+Each user keeps their own library. From a movie or series page, the library’s owner selects **Manage sharing** and shares it with another user. jellyfin-share places a filesystem link to the item in the recipient’s library and tells Jellyfin to pick it up, so the recipient plays it from their own library, in any Jellyfin app. Unsharing removes the link. Opening a season or an episode shares the whole series.
 
 The image runs on `linux/amd64` and `linux/arm64`, next to Jellyfin.
 
 ## How it works
 
 - **jellyfin-share** (this container) is the only component that writes to media folders. It creates and removes links, and reads users and libraries from Jellyfin with an API key. Jellyfin itself mounts media read-only.
-- **The [Jellyfin Share plugin](https://github.com/T0ls/jellyfin-share-plugin)** runs inside Jellyfin. It adds the **Manage sharing** button to Jellyfin Web, checks who is signed in, and forwards share requests to jellyfin-share over the internal Docker network, authenticated with a shared token. It also tells jellyfin-share right away when users or libraries change.
+- **The [Jellyfin Share plugin](https://github.com/T0ls/jellyfin-share-plugin)** runs inside Jellyfin and is required. It adds the **Manage sharing** button to Jellyfin Web, checks who is signed in, and forwards share requests to jellyfin-share over the internal Docker network, authenticated with a shared token. Its settings page sets who owns each library. It also tells jellyfin-share right away when users or libraries change.
 
 jellyfin-share has no public port: only Jellyfin talks to it.
 
 ## Requirements
 
-- Jellyfin 12.4 or later in Docker, for the plugin. Older Jellyfin versions down to 10.9 work with a reverse proxy instead: see [Without the plugin](#without-the-plugin).
+- Jellyfin 12.4 or later in Docker, with the Jellyfin Share plugin.
 - Media on Linux-local storage that both containers can mount.
-- One personal library per user and type, as described in [Library layout](#library-layout).
+- Movie and series libraries laid out as described in [Library layout](#library-layout).
 
 ## Quick start
 
@@ -82,7 +82,7 @@ docker compose up -d jellyfin
 ```
 
 1. Open `http://<server>:8096` and complete the Jellyfin setup.
-2. Create the users and their personal libraries. See [Library layout](#library-layout).
+2. Create the users and their libraries. See [Library ownership](#library-ownership).
 3. Under **Dashboard → API Keys**, create a key for jellyfin-share and add it to `.env`:
 
    ```sh
@@ -96,7 +96,7 @@ docker compose up -d jellyfin-share
 docker compose logs jellyfin-share
 ```
 
-The log lists each user who can share and their libraries, and explains why any library is not used.
+The log lists each library with its owners and the users it receives shares for, and explains why any library cannot be used.
 
 ### 4. Install the plugin
 
@@ -111,7 +111,8 @@ The log lists each user who can share and their libraries, and explains why any 
    - **Plugin token**: the `PLUGIN_TOKEN` value from `.env`
 
    Save, then select **Test connection**. It must report that the sidecar is reachable and ready.
-4. Reload Jellyfin Web with Ctrl+F5, open a movie you own, and look for **Manage sharing** in the bottom-right corner.
+4. In the same settings page, check the owner of each library and fix any problem it reports. See [Library ownership](#library-ownership).
+5. Reload Jellyfin Web with Ctrl+F5, open a movie you own, and look for **Manage sharing** in the bottom-right corner.
 
 Third-party plugins run with the full privileges of the Jellyfin server. The plugin is open source; review it before installing.
 
@@ -121,19 +122,18 @@ Third-party plugins run with the full privileges of the Jellyfin server. The plu
 | --- | --- | --- |
 | `JELLYFIN_URL` | Required | Jellyfin’s address on the Docker network, including its base path if you set one |
 | `JELLYFIN_API_KEY` | Required | Jellyfin API key, used to read users and libraries and to notify Jellyfin of changes |
-| `PLUGIN_TOKEN` | Empty | Token shared with the plugin: 32 to 512 characters, for example `openssl rand -hex 32`. Empty disables the plugin connection |
+| `PLUGIN_TOKEN` | Required | Token shared with the plugin: 32 to 512 characters, for example `openssl rand -hex 32` |
 | `LINK_MODE` | `auto` | `auto` uses hardlinks on one filesystem and symlinks otherwise. `hardlink` or `symlink` forces one kind |
-| `TARGET_LIBRARIES` | Empty | For users with several personal libraries of one type: comma-separated names of the libraries that receive shares |
 | `STATE_FILE` | `/data/shares.json` | Share state. Keep it on a volume outside the media folders |
 | `TZ` | `UTC` | Time zone of log timestamps, for example `Europe/Rome` |
 | `ALLOW_MASS_CLEANUP` | Empty | Set to `1` for one restart to allow removing many symlink shares at once. See [Symlinks](#symlinks) |
 
 | Path | Description |
 | --- | --- |
-| `/data` | State directory. Back it up: active shares depend on it for safe removal |
+| `/data` | State directory: shares and library settings. Back it up: active shares depend on it for safe removal |
 | Media folders | Mounted read-write, at exactly the same paths as in Jellyfin |
 
-Anyone with `PLUGIN_TOKEN` can act as any user towards jellyfin-share, so keep it private and keep port 8000 off public networks.
+Anyone with `PLUGIN_TOKEN` can act as any user towards jellyfin-share and change library owners, so keep it private and keep port 8000 off public networks.
 
 Run the container as the user that owns the media. The image needs no capabilities and works with a read-only root filesystem. On SELinux hosts such as Fedora and RHEL, add `:z` to the bind mounts, for example `./share-data:/data:z`. Unshare items before moving library folders.
 
@@ -143,14 +143,23 @@ Run the container as the user that owns the media. The image needs no capabiliti
 
 jellyfin-share reads users, libraries, and access rights from Jellyfin. With the plugin, changes made in Jellyfin apply within seconds. Without it, or for changes outside Jellyfin, within 5 minutes or at the next restart.
 
-### Personal libraries
+### Library ownership
 
-- A movie or series library is **personal** when exactly one user can access it. Items can be shared only from and into personal libraries.
-- In **Dashboard → Users → Access**, give each user access to their own libraries only, and disable media deletion.
-- Users with **Enable access to all libraries**, usually administrators, already see everything. They neither share nor receive.
-- A library several users can access, such as a family library, is not personal and is not used.
-- Shares go into the recipient’s personal library of the same type. If they have several, set `TARGET_LIBRARIES`. Otherwise the first one alphabetically is used.
-- Folders of different users must not overlap.
+Owners of a library share its items and unshare them. In **Dashboard → Plugins → Jellyfin Share**, an administrator chooses for each movie and series library:
+
+| Owner | Who shares from the library |
+| --- | --- |
+| **Automatic** (default) | The only user who can access it. Users with **Enable access to all libraries** do not count. With several users, nobody |
+| **A user** | That user, who must be able to access the library |
+| **Everyone with access** | Every user who can access it. Any of them can unshare what another shared |
+| **Nobody** | Nobody |
+
+Settings refer to users and libraries by ID, so renaming them changes nothing. A setting that no longer applies, for example an owner who was deleted or lost access, makes the library unshareable until it is fixed. The settings page shows why.
+
+- Shares go into a library of the recipient’s of the same type that has **Receives shares** enabled: the one the fewest users can access, then the first by name. Everyone who can access that library sees the shared item.
+- Users who can already access the item’s library are not offered as recipients. Users with **Enable access to all libraries** therefore never receive.
+- In **Dashboard → Users → Access**, disable media deletion for users.
+- A folder must belong to one library only, and library folders must not be inside each other.
 - The first share into a folder adds a hidden `.jellyfin-share` file there. It keeps Jellyfin scanning the folder after the last share is removed. Leave it in place.
 
 ### Movies
@@ -204,7 +213,7 @@ tv/
 
 - Shared items may contain only regular files and folders, no symbolic links.
 - The recipient must not already have an item with the same file or folder name.
-- Only the original owner can share or unshare an item. Received items cannot be shared again.
+- Received items cannot be shared again. When ownership changes, the new owners manage existing shares.
 - Keep media read-only for Jellyfin. Otherwise Jellyfin writes metadata into shared folders, and unsharing refuses to remove files it did not create. If you cannot, disable **Save artwork into media folders**, NFO saving, and saving trickplay images next to media in every library.
 
 ## Hardlinks and symlinks
@@ -249,98 +258,24 @@ Sign in to Jellyfin Web, open a movie or series you own, select **Manage sharing
 
 Sharing is managed from Jellyfin Web in a browser. Recipients can watch shared items in any Jellyfin app.
 
-## Without the plugin
+## Upgrading from 1.x
 
-For Jellyfin versions before 12.4, or to avoid the plugin, a reverse proxy serves Jellyfin and jellyfin-share on one address, and a script loaded into Jellyfin Web adds the button. `PLUGIN_TOKEN` is not needed.
+Version 2 requires the plugin.
 
-### Reverse proxy
-
-Remove the `ports` of the `jellyfin` service and add a proxy to `compose.yaml`:
-
-```yaml
-  proxy:
-    image: caddy:2.11.9-alpine
-    restart: unless-stopped
-    depends_on:
-      jellyfin:
-        condition: service_healthy
-    ports:
-      - "8096:8080"
-    volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
-    networks:
-      default:
-        ipv4_address: 172.30.0.10
-
-networks:
-  default:
-    ipam:
-      config:
-        - subnet: 172.30.0.0/24
-```
-
-Next to it, create `Caddyfile`:
-
-```caddyfile
-:8080 {
-    handle /jellyfin-share/* {
-        reverse_proxy jellyfin-share:8000
-    }
-
-    handle {
-        reverse_proxy jellyfin:8096
-    }
-}
-```
-
-With an existing proxy, use the same routing: `/jellyfin-share/*` to `jellyfin-share:8000`, keeping the path and the `Authorization` header, and everything else to Jellyfin.
-
-Under **Dashboard → Networking → Known proxies**, add `172.30.0.10`, then restart Jellyfin. Without it, Jellyfin sees every client as the proxy and treats remote users as local. If `172.30.0.0/24` is already in use on your host, change the subnet and the address in both places.
-
-### Load the button
-
-Load `/jellyfin-share/client.js` into Jellyfin Web with one of these methods, not both. Only load scripts you trust: they run with the user’s Jellyfin session.
-
-**Option A: JavaScript Injector.** This survives Jellyfin upgrades. It needs two third-party plugins.
-
-1. In **Dashboard → Plugins → Repositories**, add `https://www.iamparadox.dev/jellyfin/plugins/manifest.json` (File Transformation) and the JavaScript Injector manifest for your Jellyfin version, listed in the [JavaScript Injector repository](https://github.com/n00bcodr/Jellyfin-JavaScript-Injector).
-2. In **Dashboard → Plugins → Catalog**, install **File Transformation** and **JavaScript Injector**, then restart Jellyfin.
-3. In the **JavaScript Injector** settings, add this script, enable it, and save:
-
-   ```js
-   (() => {
-       const src = '/jellyfin-share/client.js';
-       if (document.querySelector(`script[src="${src}"]`)) return;
-       const script = document.createElement('script');
-       script.src = src;
-       script.defer = true;
-       document.head.appendChild(script);
-   })();
-   ```
-
-   Paste this loader, not the contents of `client.js`. The script must load from `/jellyfin-share/client.js` to find jellyfin-share.
-
-**Option B: Patch `index.html`.** Redo it after **every** Jellyfin upgrade: an outdated `index.html` breaks Jellyfin Web.
-
-```sh
-docker compose cp jellyfin:/jellyfin/jellyfin-web/index.html ./web-index.html
-sed -i 's|</body>|<script defer src="/jellyfin-share/client.js"></script></body>|' web-index.html
-grep -c 'jellyfin-share/client.js' web-index.html    # must print 1
-```
-
-Then add `- ./web-index.html:/jellyfin/jellyfin-web/index.html:ro` to Jellyfin’s volumes and run `docker compose up -d jellyfin`.
-
-To check either method, `curl -s http://<server>:8096/jellyfin-share/client.js | head -1` must print `/* Add share controls to Jellyfin Web item details pages. */`. HTML or nothing means the proxy does not route `/jellyfin-share/*` to jellyfin-share.
+- The reverse proxy and the script loaded into Jellyfin Web (JavaScript Injector or a patched `index.html`) are no longer used. Remove them and install the plugin.
+- `PLUGIN_TOKEN` is required.
+- `TARGET_LIBRARIES` is replaced by **Receives shares** in the plugin settings. Remove it.
+- Existing shares are kept. Libraries keep their 1.x behavior until you change their owner: **Automatic** is the old rule.
 
 ## Troubleshooting
 
 | Problem | What to check |
 | --- | --- |
-| No **Manage sharing** button | With the plugin: **Test connection** must succeed and **Load the sharing client in Jellyfin Web** must be enabled in its settings. Without it: see the check in [Load the button](#load-the-button). Then reload with Ctrl+F5. The button appears only on movie, series, season, and episode pages. |
+| No **Manage sharing** button | **Test connection** must succeed and **Load the sharing client in Jellyfin Web** must be enabled in the plugin settings. Then reload with Ctrl+F5. The button appears only on movie, series, season, and episode pages. |
 | **Test connection** fails | The sidecar URL must be `http://jellyfin-share:8000` with both containers on the same Compose network, and the token must match `PLUGIN_TOKEN` exactly. Restart jellyfin-share after changing `.env`. |
 | “Sharing is not ready” | jellyfin-share cannot read users and libraries from Jellyfin. The log says why, usually a wrong `JELLYFIN_URL` or `JELLYFIN_API_KEY`. It retries every 15 seconds. |
-| A user cannot share or receive | The user needs a personal library and must not have access to all libraries. The log explains why each library is not used. |
-| “The item is outside your personal libraries” | The library must be accessible to that user only, and its folders mounted in jellyfin-share at the same path as in Jellyfin. |
+| A user cannot share | The plugin settings list each library’s owners and any problem. The library’s folders must be mounted in jellyfin-share at the same path as in Jellyfin. |
+| A user is not offered as a recipient | They can already access the item’s library, or none of their libraries of that type receives shares. |
 | Filesystem permission error | Run jellyfin-share as the user that owns the media. With the host setting `fs.protected_hardlinks=1`, hardlinks require owning the file. |
 | `EXDEV` error | Hardlinks across filesystems or separate mounts. Use `LINK_MODE=auto`, or mount the common parent folder once. |
 | Conflict when sharing | The recipient already has an item with that name. |

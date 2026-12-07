@@ -90,12 +90,11 @@ def make_service(media, monkeypatch):
     created = []
     fake = FakeJellyfin(roots)
 
-    def factory(mode="hardlink", targets=None, refresh=True, plugin_token=PLUGIN_TOKEN):
+    def factory(mode="hardlink", refresh=True, plugin_token=PLUGIN_TOKEN):
         monkeypatch.setenv("JELLYFIN_URL", "http://jellyfin:8096")
         monkeypatch.setenv("JELLYFIN_API_KEY", "api-key")
         monkeypatch.setenv("LINK_MODE", mode)
         monkeypatch.setenv("STATE_FILE", str(tmp_path / "state" / "shares.json"))
-        monkeypatch.setenv("TARGET_LIBRARIES", targets or "")
         monkeypatch.setenv("PLUGIN_TOKEN", plugin_token or "")
         service = main.ShareService()
         service.http = httpx.Client(transport=httpx.MockTransport(fake.handler))

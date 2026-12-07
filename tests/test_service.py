@@ -1,5 +1,4 @@
 import errno
-import logging
 import os
 import shutil
 import time
@@ -22,8 +21,21 @@ def movie(service, n, path, parent=None):
     return item_id(n)
 
 
-def change(n, recipient, action, token="tok-alice"):
-    return main.change_share(item_id(n), main.ShareChange(recipient=recipient, action=action), f"Bearer {token}")
+USERS = {"alice": ALICE, "bob": BOB}
+
+
+def change(n, recipient, action, user=ALICE):
+    service = main.app.state.service
+    service.change((user, "api-key"), item_id(n), USERS.get(recipient, recipient), action == "share",
+                   service.directory)
+    return {"shared": action == "share"}
+
+
+def recipients(n, user=ALICE):
+    service = main.app.state.service
+    directory = service.ready()
+    kind, source, _, _ = service.owner_entry((user, "api-key"), item_id(n), directory)
+    return service.recipients(user, kind, source, directory)
 
 
 # --- C1: only entries dedicated to one item are shared ---------------------------------------
@@ -44,8 +56,8 @@ def test_dedicated_layouts_are_shareable(make_service, media):
 @pytest.mark.parametrize("layout, message", [
     ("mixed", "several movies"),
     ("nested-video", "other videos"),
-    ("deep", "directly inside your movies"),
-    ("nested-series", "directly inside your TV"),
+    ("deep", "directly inside the movies"),
+    ("nested-series", "directly inside the TV"),
 ])
 def test_shared_containers_are_rejected(make_service, media, layout, message):
     _, roots = media
@@ -80,8 +92,7 @@ def test_share_and_unshare_round_trip(make_service, media, mode):
     target = roots["bob"]["movies"] / "Film"
     assert change(1, "bob", "share") == {"shared": True}
     assert target.is_symlink() if mode == "symlink" else (target / "Film.mkv").stat().st_nlink == 2
-    assert main.share_status(item_id(1), "Bearer tok-alice")["recipients"] == [
-        {"id": BOB, "name": "Bob", "shared": True}]
+    assert recipients(1) == [{"id": BOB, "name": "Bob", "shared": True}]
     assert change(1, "bob", "unshare") == {"shared": False}
     assert not os.path.lexists(target)
     assert [update[0] for update in service.state["updates"].values()] == ["Deleted"]
@@ -103,7 +114,7 @@ def test_recipient_cannot_reshare(make_service, media):
     change(1, "bob", "share")
     service.fake.items[item_id(2)] = {"Type": "Movie", "Path": str(roots["bob"]["movies"] / "Film.mkv")}
     with pytest.raises(HTTPException) as caught:
-        change(2, "alice", "share", token="tok-bob")
+        change(2, "alice", "share", user=BOB)
     assert caught.value.status_code == 403
 
 
@@ -123,7 +134,7 @@ def test_startup_survives_interrupted_removal(make_service, media):
     movie(service, 1, roots["alice"]["movies"] / "A" / "A.mkv")
     service.start()
     assert service.state["shares"][0]["phase"] == "removing"
-    assert main.share_status(item_id(1), "Bearer tok-alice")["recipients"][0]["shared"] is True
+    assert recipients(1)[0]["shared"] is True
     with pytest.raises(HTTPException) as caught:
         change(1, "bob", "unshare")
     assert caught.value.status_code == 409 and "intruder.txt" in caught.value.detail  # M3
@@ -191,26 +202,15 @@ def test_crash_after_link_recovers_as_active(make_service, media, monkeypatch):
 
 # --- M1 / M7: authentication --------------------------------------------------------------------
 
-def test_standard_authorization_header_and_route(make_service, media):
+def test_items_are_looked_up_as_the_user(make_service, media):
     _, roots = media
     service = make_service()
-    assert service.user("Bearer tok-alice", service.directory)[0] == ALICE
-    request = service.fake.requests[-1]
-    assert request.headers["authorization"] == 'MediaBrowser Token="tok-alice"'
-    assert "x-emby-token" not in request.headers
     movie(service, 1, write(roots["alice"]["movies"] / "Film.mkv"))
-    service.item("a" * 32, item_id(1), "tok-alice")
-    assert service.fake.requests[-1].url.path == f"/Items/{item_id(1)}"
-    assert service.fake.requests[-1].url.params["userId"] == "a" * 32
-
-
-@pytest.mark.parametrize("header", [None, "Bearer", 'Bearer a"b', "Bearer a,b", "Basic tok-alice",
-                                    "Bearer api-key"])
-def test_invalid_credentials_are_rejected(make_service, header):
-    service = make_service()
-    with pytest.raises(HTTPException) as caught:
-        service.user(header, service.directory)
-    assert caught.value.status_code == 401
+    service.item(ALICE, item_id(1), "api-key")
+    request = service.fake.requests[-1]
+    assert request.headers["authorization"] == 'MediaBrowser Token="api-key"'
+    assert "x-emby-token" not in request.headers
+    assert request.url.path == f"/Items/{item_id(1)}" and request.url.params["userId"] == ALICE
 
 
 # --- M2 / M4: symlink cleanup safeguards ---------------------------------------------------------
@@ -296,63 +296,7 @@ def test_notifications_back_off_and_recover(make_service, media):
     assert service.state["updates"] == {} and service.retries == {}
 
 
-# --- Auto-configuration from Jellyfin ------------------------------------------------------------
-
-def test_personal_libraries_are_discovered(make_service, media):
-    _, roots = media
-    service = make_service()
-    directory = service.directory
-    assert directory.participants == [ALICE, BOB]  # the all-libraries admin is excluded
-    assert directory.targets[(BOB, "movies")].locations[0] == roots["bob"]["movies"]
-    assert directory.targets[(ALICE, "tv")].locations[0] == roots["alice"]["tv"]
-    with pytest.raises(HTTPException) as caught:
-        service.user("Bearer tok-admin", directory)
-    assert caught.value.status_code == 403
-
-
-def test_library_shared_by_two_users_is_not_personal(make_service, media, caplog):
-    caplog.set_level(logging.INFO, logger="uvicorn.error")
-    tmp_path, _ = media
-    common = tmp_path / "media" / "common"
-    common.mkdir()
-    make_service.fake.add_library("Family", "movies", [common], [ALICE, BOB], 9)
-    service = make_service()
-    assert common not in service.directory.all_roots()
-    assert 'Library "Family" is accessible to Alice, Bob' in caplog.text
-
-
-def test_unmounted_and_overlapping_folders_are_reported(make_service, media, caplog):
-    tmp_path, roots = media
-    fake = make_service.fake
-    fake.add_library("Alice Missing", "movies", [tmp_path / "not-mounted"], [ALICE], 9)
-    fake.add_library("Bob Nested", "movies", [roots["alice"]["movies"] / "nested"], [BOB], 10)
-    (roots["alice"]["movies"] / "nested").mkdir()
-    service = make_service()
-    assert "is not available in this container at the same path" in caplog.text
-    assert "overlap" in caplog.text
-    # Overlapping folders are dropped for both users; Bob still receives in his own library.
-    assert roots["alice"]["movies"] not in service.directory.all_roots()
-    assert service.directory.targets[(BOB, "movies")].locations[0] == roots["bob"]["movies"]
-
-
-@pytest.mark.parametrize("targets, expected", [("", "Alice 4K"), ("alice movies", "Alice Movies")])
-def test_target_library_selection(make_service, media, caplog, targets, expected):
-    tmp_path, roots = media
-    uhd = tmp_path / "media" / "alice" / "4k"
-    uhd.mkdir()
-    make_service.fake.add_library("Alice 4K", "movies", [uhd], [ALICE], 9)
-    service = make_service(targets=targets)
-    folder = {"Alice 4K": uhd, "Alice Movies": roots["alice"]["movies"]}[expected]
-    assert service.directory.targets[(ALICE, "movies")].locations[0] == folder
-    assert ("Set TARGET_LIBRARIES" in caplog.text) == (targets == "")
-    # Owners can still share from any of their libraries.
-    assert set(service.directory.roots(ALICE, "movies")) == {uhd, roots["alice"]["movies"]}
-
-
-def test_unknown_target_library_is_reported(make_service, caplog):
-    make_service(targets="Nope")
-    assert 'TARGET_LIBRARIES names "nope"' in caplog.text
-
+# --- Configuration from Jellyfin (library settings: test_libraries.py) ---------------------------
 
 def test_not_ready_until_jellyfin_answers(make_service, media):
     _, roots = media
@@ -360,12 +304,12 @@ def test_not_ready_until_jellyfin_answers(make_service, media):
     service = make_service(refresh=False)
     assert service.refresh() is False
     with pytest.raises(HTTPException) as caught:
-        main.share_status(item_id(1), "Bearer tok-alice")
+        recipients(1)
     assert caught.value.status_code == 503
     make_service.fake.available = True
     assert service.refresh()
     movie(service, 1, write(roots["alice"]["movies"] / "Film.mkv"))
-    assert main.share_status(item_id(1), "Bearer tok-alice")["recipients"][0]["id"] == BOB
+    assert recipients(1)[0]["id"] == BOB
 
 
 def test_new_user_is_picked_up_on_refresh(make_service, media, tmp_path):
@@ -405,7 +349,7 @@ def test_recipient_resolved_by_id(make_service, media):
     assert change(1, BOB, "share") == {"shared": True}
     with pytest.raises(HTTPException) as caught:
         change(1, ADMIN, "share")
-    assert caught.value.status_code == 400
+    assert caught.value.status_code == 400 and caught.value.code == "invalid_recipient"
 
 
 def test_first_share_into_empty_library_requests_scan(make_service, media):

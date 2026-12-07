@@ -2,19 +2,20 @@
 
 The API the Jellyfin plugin (`jellyfin-share-plugin`) uses to forward share operations to this sidecar. This repo owns it: the plugin treats this file as the source of truth.
 
-The Web client API under `/jellyfin-share/api/` (Jellyfin session tokens, reached through the reverse proxy) keeps working unchanged until the plugin replaces it.
+Since sidecar 2.0.0 the plugin is required: the Web client API under `/jellyfin-share/api/` (Jellyfin session tokens, reached through a reverse proxy) is removed, and the plugin is the only client.
 
 ## Trust model
 
 - The plugin authenticates the Jellyfin user itself and passes the verified user ID. The sidecar trusts that ID because the request carries the shared token.
-- The sidecar still checks everything else itself: that the user has a personal library, that the item is an original entry inside that library, that the recipient can receive it, and every filesystem invariant. A plugin bug can at most make a user act as another user. It cannot reach paths outside personal libraries.
+- The sidecar still checks everything else itself: that the user owns the item's library (see [Library ownership](#library-ownership)), that the item is an original entry inside it, that the recipient can receive it, and every filesystem invariant. A plugin bug can at most make a user act as another user, or change library settings as an administrator would. It cannot reach paths outside Jellyfin's movie and series libraries.
+- The library routes change who may share. The plugin must serve them to Jellyfin administrators only.
 - Users, libraries, and item paths are still read from Jellyfin with `JELLYFIN_API_KEY`. Items are looked up as the acting user (`GET /Items/{id}?userId=…`). Jellyfin applies that user's library access to the lookup (verified on 12.4.0), so an item the user cannot see is reported as `item_unavailable`.
 
 ## Network and configuration
 
 - Base URL: the plugin's `SidecarUrl`, for example `http://jellyfin-share:8000`. All routes are under `/plugin/v1/`.
-- Reach the sidecar only over the internal network. The example Caddyfile forwards only `/jellyfin-share/*` to the sidecar, so `/plugin/v1/` is not exposed through the proxy. Do not publish the sidecar's port.
-- Shared token: the sidecar reads `PLUGIN_TOKEN`: 32 to 512 characters from `A-Z a-z 0-9 . _ ~ + / = -`, for example `openssl rand -hex 32`. The plugin stores the same value in its configuration. Without `PLUGIN_TOKEN`, every `/plugin/v1/` route answers `503 plugin_api_disabled`. An invalid token stops the sidecar at startup.
+- Reach the sidecar only over the internal network. Do not publish its port.
+- Shared token: the sidecar reads `PLUGIN_TOKEN`: 32 to 512 characters from `A-Z a-z 0-9 . _ ~ + / = -`, for example `openssl rand -hex 32`. The plugin stores the same value in its configuration. Since sidecar 2.0.0 the token is required: a missing or invalid token stops the sidecar at startup.
 
 ## Requests
 
@@ -25,11 +26,30 @@ Every request carries:
 | `Authorization` | `Bearer <PLUGIN_TOKEN>` |
 | `X-Jellyfin-User-Id` | ID of the authenticated Jellyfin user. Item routes only. |
 
-IDs (users and items) are Jellyfin GUIDs, accepted as 32 hex digits (`Guid.ToString("N")`) or in the dashed form, in either case. Responses always use 32 lowercase hex digits.
+IDs (users, items, and libraries) are Jellyfin GUIDs, accepted as 32 hex digits (`Guid.ToString("N")`) or in the dashed form, in either case. Responses always use 32 lowercase hex digits. A library ID is the library's item ID, `ItemId` in `GET /Library/VirtualFolders`.
 
-No route takes a request body. Responses are JSON and carry `Cache-Control: no-store`.
+Only `PUT /plugin/v1/libraries` takes a request body, as JSON with `Content-Type: application/json`. Responses are JSON and carry `Cache-Control: no-store`.
 
 Share and unshare operations are serialized in the sidecar and can take a while for large folders (one hardlink per file). Use a timeout of at least 60 seconds for `PUT` and `DELETE`.
+
+## Library ownership
+
+Every movie and series library has a setting, chosen by an administrator in the plugin and stored by the sidecar in its state volume. The sidecar is the only copy: the plugin reads and writes it through the library routes and stores nothing itself. Settings use IDs, so renaming users or libraries changes nothing.
+
+| `mode` | Owners |
+|---|---|
+| `auto` (default) | The only user who can open the library, if exactly one can. Users with access to all libraries and disabled users do not count. Otherwise nobody |
+| `user` | The user in `userId`, who must be enabled and able to open the library (access to all libraries counts) |
+| `everyone` | Every enabled user who can open the library |
+| `none` | Nobody |
+
+- Owners share and unshare the library's items. Any owner can unshare a share another owner created.
+- A setting that cannot apply, such as a `userId` that is deleted, disabled, or has no access, gives the library no owners and a problem in `GET /plugin/v1/libraries`. It never falls back to a broader mode.
+- Shares already made stay in place when ownership changes. The new owners manage them. A library without owners keeps its shares until it gets an owner again.
+
+Receiving is separate from owning. A share goes into one library of the recipient's of the same kind: among the libraries with `receive: true` that the recipient can open, the one the fewest users can open, then the first by name. Everyone who can open that library sees the shared item.
+
+The recipients of an item are the enabled users with such a library, except the acting user and anyone who can already open the item's library. Users with access to all libraries are therefore never recipients.
 
 ## Endpoints
 
@@ -55,6 +75,58 @@ The route answers `202` at once and the sidecar re-reads in the background as so
 
 The sidecar still re-reads every 5 minutes, which covers missed events and changes outside Jellyfin. Sidecars older than this route answer `404 not_found`.
 
+### `GET /plugin/v1/libraries`
+
+The movie and series libraries, their settings, and what the sidecar derives from them. For the plugin's settings page. No `X-Jellyfin-User-Id`.
+
+```json
+{
+  "revision": 7,
+  "libraries": [
+    {
+      "id": "11111111111111111111111111111111",
+      "name": "Movies Alice",
+      "kind": "movie",
+      "locations": ["/media/alice/movies"],
+      "setting": {"mode": "auto", "receive": true},
+      "access": [{"id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "Alice", "allLibraries": false},
+                 {"id": "cccccccccccccccccccccccccccccccc", "name": "Admin", "allLibraries": true}],
+      "owners": [{"id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "Alice"}],
+      "receivesFor": [{"id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "Alice"}],
+      "problems": []
+    }
+  ]
+}
+```
+
+- `revision`: increases with every saved change. Send it back in `PUT`.
+- `kind`: `movie` or `series`. `locations`: the library folders, as in Jellyfin.
+- `setting`: as stored. `userId` is present when `mode` is `user`.
+- `access`: the enabled users who can open the library, sorted by name. Offer these for `mode: user`.
+- `owners`: who can share from the library now. `receivesFor`: the users whose shares of this kind land here.
+- `problems`: why the library cannot be used as configured, each `{"code", "message"}`. Codes: `no_single_user` (`auto` with zero or several users), `owner_unavailable` (the `user` is deleted or disabled), `owner_without_access`, `folder_unavailable` (a folder is not mounted in the sidecar at the same path), `folders_overlap` (a folder contains or is inside another library's folder). A library with `folder_unavailable` on all folders or with `folders_overlap` is not used at all.
+
+Libraries are listed by name. A setting for a library that no longer exists is kept but not listed.
+
+### `PUT /plugin/v1/libraries`
+
+Replaces the settings. Answers `200` with the same body as `GET`.
+
+```json
+{
+  "revision": 7,
+  "libraries": {
+    "11111111111111111111111111111111": {"mode": "user", "userId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+    "22222222222222222222222222222222": {"mode": "everyone", "receive": false}
+  }
+}
+```
+
+- Libraries not listed go back to `{"mode": "auto", "receive": true}`. `receive` defaults to `true`.
+- `revision` must equal the current one, or the route answers `409 conflict` without changes: another administrator saved in the meantime. Reload and retry.
+- Settings are checked for form only: a malformed ID, an unknown `mode`, a missing or extra `userId` answer `400 invalid_request`. A setting that cannot apply is saved and reported in `problems`.
+- The change applies at once: no refresh is needed.
+
 ### `GET /plugin/v1/items/{itemId}`
 
 The share state of an item for the acting user, who must own it. Episodes and seasons resolve to their series.
@@ -72,7 +144,7 @@ The share state of an item for the acting user, who must own it. Episodes and se
 
 - `itemId`: the item that is actually shared (the movie, or the series for an episode or season).
 - `kind`: `movie` or `series`.
-- `recipients`: the users who can receive this kind of item, sorted by name, then anyone the item is still shared with who no longer qualifies (so it can be unshared). `shared` is also `true` while an interrupted unshare is pending, so the owner can retry it.
+- `recipients`: the users who can receive this item (see [Library ownership](#library-ownership)), sorted by name, then anyone the item is still shared with who no longer qualifies (so it can be unshared). `shared` is also `true` while an interrupted unshare is pending, so the owner can retry it.
 
 An error from this route means the user cannot share the item. Hide or disable the share control according to its `code`.
 
@@ -93,31 +165,31 @@ The route is idempotent: if the item is not shared with the recipient, it answer
 Every error has the same body:
 
 ```json
-{"code": "not_owner", "message": "The item is outside your personal libraries"}
+{"code": "not_owner", "message": "The item is outside the libraries you own"}
 ```
 
 `code` is stable and meant for code. `message` is English text that can be shown to the user, and it may change.
 
 | HTTP | `code` | Meaning |
 |---|---|---|
-| 400 | `invalid_request` | Malformed item, user, or recipient ID, or a missing `X-Jellyfin-User-Id` |
+| 400 | `invalid_request` | Malformed item, user, or recipient ID, a missing `X-Jellyfin-User-Id`, or a malformed library settings body |
 | 400 | `unsupported_item` | The item is not a movie, series, season, or episode |
 | 400 | `layout_not_shareable` | Share only: the item's folder is not dedicated to it (several movies in one folder, a movie nested too deep, a series not directly inside the library) |
-| 400 | `invalid_recipient` | The recipient is the acting user, or (share only) not a Jellyfin user |
-| 400 | `no_target_library` | The recipient has no personal library of this kind |
+| 400 | `invalid_recipient` | The recipient is the acting user, or (share only) not a Jellyfin user or already able to open the item's library |
+| 400 | `no_target_library` | The recipient has no library of this kind that receives shares |
 | 400 | `unsupported_media` | Share only: the item contains entries that cannot be linked (special files, hardlinks across filesystems when `LINK_MODE=hardlink`) |
 | 401 | `unauthorized` | Missing or wrong token |
-| 403 | `not_participant` | The acting user has no personal movie or series library |
-| 403 | `not_owner` | The item is outside the user's personal libraries, or it is a share the user received |
+| 403 | `not_participant` | The acting user owns no movie or series library |
+| 403 | `not_owner` | The item is outside the libraries the user owns, or it is a share the user received |
 | 404 | `item_unavailable` | The item does not exist or the user cannot see it |
 | 404 | `original_missing` | Share only: the original media is gone |
 | 405 | `method_not_allowed` | Wrong HTTP method for the route |
-| 409 | `conflict` | The destination already exists, was modified, or changed during the operation. `message` says which. Retrying may help after the cause is fixed |
+| 409 | `conflict` | The destination already exists, was modified, or changed during the operation, or (library settings) the `revision` is stale. `message` says which. Retrying may help after the cause is fixed |
 | 500 | `filesystem_error` | A filesystem operation failed (permissions, read-only mount, full disk). `message` says what to check |
 | 500 | `internal_error` | Unexpected sidecar error. Details are in the sidecar logs |
 | 502 | `jellyfin_unavailable` | The sidecar cannot reach Jellyfin, or Jellyfin answered unexpectedly |
 | 503 | `not_ready` | Users and libraries have not been read from Jellyfin yet |
-| 503 | `plugin_api_disabled` | `PLUGIN_TOKEN` is not set on the sidecar |
+| 503 | `plugin_api_disabled` | Sidecars before 2.0.0 only: `PLUGIN_TOKEN` is not set |
 
 Unknown routes answer `404` with code `not_found`. Treat any other code as a generic error and show its `message`.
 
