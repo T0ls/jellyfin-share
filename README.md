@@ -26,7 +26,7 @@ jellyfin-share has no public port: only Jellyfin talks to it.
 
 ## Requirements
 
-- Jellyfin 12.4 or later in Docker, with the Jellyfin Share plugin.
+- Jellyfin 12.4 or later in Docker, with the Jellyfin Share plugin 0.4.0.0 or later.
 - Media on Linux-local storage that both containers can mount.
 - Movie and series libraries laid out as described in [Library layout](#library-layout).
 
@@ -50,7 +50,7 @@ services:
       - /srv/media:/media:ro
 
   jellyfin-share:
-    image: t01s/jellyfin-share:1.0.1
+    image: t01s/jellyfin-share:2.0.0
     user: "1000:1000"
     restart: unless-stopped
     depends_on:
@@ -260,7 +260,7 @@ Sharing is managed from Jellyfin Web in a browser. Recipients can watch shared i
 
 ## Upgrading from 1.x
 
-Version 2 requires the plugin.
+Version 2 requires the plugin, version 0.4.0.0 or later for the library settings.
 
 - The reverse proxy and the script loaded into Jellyfin Web (JavaScript Injector or a patched `index.html`) are no longer used. Remove them and install the plugin.
 - `PLUGIN_TOKEN` is required.
