@@ -1,5 +1,5 @@
-# Use one layout at a time. For symlinks, replace BOTH /media mounts with
-# the commented per-user mounts and set LINK_MODE=symlink in .env.
+# Use one layout at a time: one /media mount for a single filesystem, or the
+# commented per-user mounts in BOTH services when users are on separate disks.
 services:
   jellyfin:
     image: ${JELLYFIN_IMAGE:-jellyfin/jellyfin:latest}
@@ -26,7 +26,7 @@ services:
     environment:
       JELLYFIN_URL: ${JELLYFIN_URL:-http://jellyfin:8096}
       JELLYFIN_API_KEY: ${JELLYFIN_API_KEY:-}
-      LINK_MODE: ${LINK_MODE:-hardlink}
+      LINK_MODE: ${LINK_MODE:-auto}
       TARGET_LIBRARIES: ${TARGET_LIBRARIES:-}
       STATE_FILE: ${STATE_FILE:-/data/shares.json}
     volumes:

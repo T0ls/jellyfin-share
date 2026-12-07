@@ -45,6 +45,8 @@ SWEEP_INTERVAL = 300
 MASS_CLEANUP_MIN = 3
 # Library notification retries back off exponentially up to this many seconds.
 RETRY_MAX = 3600
+# Hardlink errors after which LINK_MODE=auto shares the entry as a symlink instead.
+HARDLINK_FALLBACK = frozenset((errno.EXDEV, errno.EPERM, errno.EMLINK, errno.EOPNOTSUPP, errno.ENOTSUP))
 # renameat2 errors meaning the kernel, filesystem, or libc lacks RENAME_NOREPLACE.
 NOREPLACE_UNSUPPORTED = frozenset((errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP, errno.ENOTSUP))
 # Jellyfin's video extensions and extras folder names (Emby.Naming defaults).
@@ -94,6 +96,10 @@ def snapshot(path):
     if result["."] is not None and result["."][2] == stat.S_IFDIR:
         visit(path)
     return result
+
+
+def same_filesystem(first, second):
+    return os.stat(first).st_dev == os.stat(second).st_dev
 
 
 def hardlink_tree(source, destination):
@@ -281,9 +287,9 @@ class LibraryEvents(FileSystemEventHandler):
 
 class ShareService:
     def __init__(self):
-        self.mode = os.getenv("LINK_MODE", "hardlink")
-        if self.mode not in ("hardlink", "symlink"):
-            raise RuntimeError("LINK_MODE must be either hardlink or symlink")
+        self.mode = os.getenv("LINK_MODE", "auto") or "auto"
+        if self.mode not in ("auto", "hardlink", "symlink"):
+            raise RuntimeError("LINK_MODE must be auto, hardlink, or symlink")
         self.api_key = required("JELLYFIN_API_KEY")
         url = httpx.URL(required("JELLYFIN_URL"))
         if url.scheme not in ("http", "https") or not url.host or url.query or url.fragment:
@@ -687,10 +693,15 @@ class ShareService:
             raise HTTPException(404, "The original media is missing")
         if identity(target) is not None:
             raise HTTPException(409, "An entry with this name already exists in the recipient library")
-        if self.mode == "hardlink" and os.stat(source).st_dev != os.stat(target.parent).st_dev:
-            raise HTTPException(400, "Hardlinks cannot span partitions or separate Docker bind mounts (EXDEV)")
+        mode = self.mode
+        if mode != "symlink" and not same_filesystem(source, target_root):
+            if mode == "hardlink":
+                raise HTTPException(400, "Hardlinks cannot span partitions or separate Docker bind mounts (EXDEV)")
+            mode = "symlink"
+        elif mode == "auto":
+            mode = "hardlink"
         share = dict(owner=owner, recipient=recipient, kind=kind, name=source.name,
-                     source=str(source), original=str(original), target=str(target), mode=self.mode,
+                     source=str(source), original=str(original), target=str(target), mode=mode,
                      phase="creating", snapshot={}, stage=".jellyfin-share-" + uuid4().hex)
         stage = self.stage_path(share)
         # Jellyfin skips library folders that were empty at its last scan and then ignores path updates
@@ -709,13 +720,23 @@ class ShareService:
             stage.mkdir(mode=0o700)
             stage_created = True
             staged = stage / "entry"
-            if self.mode == "symlink":
+            if share["mode"] == "hardlink":
+                try:
+                    hardlink_tree(source, staged)
+                except OSError as exc:
+                    if self.mode != "auto" or exc.errno not in HARDLINK_FALLBACK:
+                        raise
+                    log.warning("Cannot hardlink %s (%s); sharing it as a symlink instead", source, exc.strerror)
+                    if staged.is_dir() and not staged.is_symlink():
+                        shutil.rmtree(staged)
+                    else:
+                        staged.unlink(missing_ok=True)
+                    share["mode"] = "symlink"
+            if share["mode"] == "symlink":
                 if any(info is None or info[2] not in (stat.S_IFDIR, stat.S_IFREG)
                        for info in snapshot(source).values()):
                     raise HTTPException(400, "Symlink shares require regular files and directories")
                 os.symlink(source, staged, target_is_directory=source.is_dir())
-            else:
-                hardlink_tree(source, staged)
             share["snapshot"] = snapshot(staged)
             self.save()
             self.publish(share, staged, target)
@@ -732,6 +753,9 @@ class ShareService:
         stage.rmdir()
         share["phase"] = "active"
         self.queue_update(target, "Created", target_library.id if was_empty else None)
+        if share["mode"] == "symlink" and self.observer is None:
+            # The first symlink share starts watching for deleted originals.
+            self.restart_observer()
 
     def publish(self, share, staged, target):
         """Move the staged entry to the target without ever replacing an existing entry."""

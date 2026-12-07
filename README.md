@@ -76,17 +76,13 @@ tv/
 - Mount media read-only for Jellyfin, as the example does. In symlink mode Jellyfin would otherwise write the recipient’s metadata into the owner’s folder, and in hardlink mode files Jellyfin adds to a shared folder block unsharing. If you cannot, disable **Save artwork into media folders**, the NFO metadata saver, and saving trickplay images next to media for every library.
 - On SELinux hosts such as Fedora and RHEL, add `:z` to the bind mounts.
 
-### Choose hardlinks or symlinks
+### Hardlinks or symlinks
 
-Hardlinks work only when every user’s folders are on **one filesystem**. Check the device numbers on the host:
+With the default `LINK_MODE=auto`, the sidecar decides for each share. It uses a hardlink when the owner’s and the recipient’s folders are on one filesystem, and a symlink otherwise, for example across disks, partitions, or separate ZFS datasets. If a hardlink fails anyway, for example between two separate bind mounts of one disk, or because of the host’s protected-hardlink policy, the share falls back to a symlink and the logs say so. Each share keeps the kind it was created with.
 
-```sh
-stat -c '%d %n' /srv/media/alice /srv/media/bob
-```
+Set `LINK_MODE=hardlink` or `LINK_MODE=symlink` only to force one kind. With `hardlink`, shares across filesystems fail with an `EXDEV` error instead of falling back.
 
-The same number means one filesystem: use hardlinks, the default. Different numbers, including separate ZFS datasets, mean separate filesystems: set `LINK_MODE=symlink`. With hardlinks across filesystems, sharing fails safely with an `EXDEV` error.
-
-| | Hardlinks (`LINK_MODE=hardlink`) | Symlinks (`LINK_MODE=symlink`) |
+| | Hardlinks | Symlinks |
 | --- | --- | --- |
 | Storage | One filesystem | Any local filesystems |
 | Mounts | One bind mount of the common parent | One bind mount per user folder, identical in both containers |
@@ -97,18 +93,13 @@ The same number means one filesystem: use hardlinks, the default. Different numb
 
 Bind mount the common parent directory at `/media` in both containers. Use one bind mount for the sidecar’s whole media tree. Each link is another name for the same file inode. Unsharing removes the recipient’s links. Removing the original leaves the recipient’s links intact. New files and replacements made by rename require unsharing and sharing again. In-place writes affect both names.
 
-### Symlinks across partitions
+### Several filesystems
 
-Mount each user’s folder in **both** Jellyfin and the sidecar at the same path, so Jellyfin can follow links that point into another user’s folder. Mounting at the host path keeps the links valid on the host too. For example, with two users on separate ZFS datasets:
+Between filesystems, shares are symlinks. Mount each user’s folder in **both** Jellyfin and the sidecar at the same path, so Jellyfin can follow links that point into another user’s folder. Mounting at the host path keeps the links valid on the host too. For example, with two users on separate ZFS datasets:
 
 ```text
 /tank/giulio/{movies,series}            dataset 1
 /tank/samu/{movies,series}              dataset 2
-```
-
-```ini
-# .env
-LINK_MODE=symlink
 ```
 
 ```yaml
@@ -148,7 +139,7 @@ The example Compose network uses `COMPOSE_SUBNET` and gives the proxy the fixed 
 | `JELLYFIN_URL` | Required | Internal HTTP(S) URL, including a Jellyfin base path if configured |
 | `JELLYFIN_API_KEY` | Required | Key used to read users and libraries and to send library change notifications |
 | `TARGET_LIBRARIES` | Empty | Comma-separated names of the libraries that receive shares, for users with several personal libraries of one type |
-| `LINK_MODE` | `hardlink` | Set to `hardlink` or `symlink` |
+| `LINK_MODE` | `auto` | `auto` picks hardlinks on one filesystem and symlinks otherwise; `hardlink` or `symlink` forces one kind |
 | `STATE_FILE` | `/data/shares.json` | Persistent JSON state, outside the media libraries |
 
 Run one sidecar instance per set of libraries. Back up the state directory with your deployment configuration. Active shares depend on it for ownership and safe removal. Unshare entries before moving library folders. Users are identified by their Jellyfin account ID, so renaming a user is safe. State files from earlier versions, which named users, are converted automatically on the first start.

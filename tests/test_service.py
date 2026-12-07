@@ -433,3 +433,59 @@ def test_recipient_folder_keeps_marker_after_last_unshare(make_service, media):
     change(1, "bob", "share")
     change(1, "bob", "unshare")
     assert [p.name for p in roots["bob"]["movies"].iterdir()] == [main.MARKER]
+
+
+# --- LINK_MODE=auto ------------------------------------------------------------------------------
+
+def share_film(service, roots):
+    source = roots["alice"]["movies"] / "Film"
+    write(source / "Film.mkv")
+    service.create(ALICE, BOB, "movies", source, source / "Film.mkv", service.directory)
+    return service.state["shares"][-1], roots["bob"]["movies"] / "Film"
+
+
+def test_auto_is_the_default(make_service):
+    assert make_service(mode="").mode == "auto"  # an empty LINK_MODE, as Compose passes it unset
+
+
+def test_auto_hardlinks_on_one_filesystem(make_service, media):
+    _, roots = media
+    service = make_service(mode="auto")
+    share, target = share_film(service, roots)
+    assert share["mode"] == "hardlink" and not target.is_symlink()
+    assert (target / "Film.mkv").stat().st_nlink == 2
+    assert service.observer is None
+
+
+def test_auto_symlinks_across_filesystems(make_service, media, monkeypatch):
+    _, roots = media
+    monkeypatch.setattr(main, "same_filesystem", lambda *_: False)
+    service = make_service(mode="auto")
+    share, target = share_film(service, roots)
+    assert share["mode"] == "symlink" and target.is_symlink()
+    assert service.observer is not None  # the first symlink share starts watching originals
+
+
+@pytest.mark.parametrize("code", [errno.EXDEV, errno.EPERM])
+def test_auto_falls_back_when_hardlinks_fail(make_service, media, monkeypatch, caplog, code):
+    _, roots = media
+
+    def failing(source, destination):
+        destination.mkdir()  # leave a partial tree behind, as a real failure would
+        raise OSError(code, os.strerror(code))
+
+    monkeypatch.setattr(main, "hardlink_tree", failing)
+    service = make_service(mode="auto")
+    share, target = share_film(service, roots)
+    assert share["mode"] == "symlink" and target.is_symlink()
+    assert "sharing it as a symlink instead" in caplog.text
+    assert main.identity(target) == share["snapshot"]["."]
+
+
+def test_explicit_hardlink_mode_still_refuses_other_filesystems(make_service, media, monkeypatch):
+    _, roots = media
+    monkeypatch.setattr(main, "same_filesystem", lambda *_: False)
+    service = make_service(mode="hardlink")
+    with pytest.raises(HTTPException) as caught:
+        share_film(service, roots)
+    assert caught.value.status_code == 400 and "EXDEV" in caught.value.detail
