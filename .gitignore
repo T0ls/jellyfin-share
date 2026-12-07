@@ -34,3 +34,6 @@ Thumbs.db
 
 # Logs
 *.log
+
+# Claude Code project notes (local only)
+CLAUDE.md
