@@ -266,7 +266,7 @@ The injected client uses Jellyfin Web’s active API client where available, wit
 
 `GET /health` is a process health check on the internal sidecar port. Share status and changes use `GET` and `POST` on `/jellyfin-share/api/items/{item_id}` with the user’s Jellyfin session in `Authorization: Bearer <token>`. POST takes a JSON body such as `{"recipient":"bob","action":"share"}`. Use `unshare` to remove a share; unsharing an item that is not shared with that recipient returns 404. The API key reads users, libraries, and items, and sends `POST /Library/Media/Updated`; the UI uses session tokens. [Jellyfin’s library update endpoint](https://github.com/jellyfin/jellyfin/blob/master/Jellyfin.Api/Controllers/LibraryController.cs)
 
-The Jellyfin plugin uses a separate API under `/plugin/v1/`, authenticated with `PLUGIN_TOKEN` and described in [docs/plugin-api.md](docs/plugin-api.md). The example proxy does not forward it; only Jellyfin needs to reach it on the private network.
+The Jellyfin plugin uses a separate API under `/plugin/v1/`, authenticated with `PLUGIN_TOKEN` and described in [docs/plugin-api.md](docs/plugin-api.md). The example proxy does not forward it; only Jellyfin needs to reach it on the private network. When the plugin is installed, the Web client sends share requests to the plugin’s `JellyfinShare/` endpoints on the Jellyfin server, which forward them here. Without the plugin, it falls back to `/jellyfin-share/api/` as long as it was loaded from `/jellyfin-share/client.js`.
 
 Failed library notifications are retried with exponential backoff, up to one hour between attempts. HTTP 401 or 403 from Jellyfin is logged as an error that points to `JELLYFIN_API_KEY`.
 
