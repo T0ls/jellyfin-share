@@ -2,6 +2,17 @@
 
 Share individual movies and TV series between personal libraries in Jellyfin.
 
+<p align="center">
+  <img src="https://img.shields.io/github/last-commit/T0ls/jellyfin-share/master?logo=semantic-release&logoColor=white&label=Last%20Updated&labelColor=black&color=AA5CC3&cacheSeconds=3600" alt="Last Updated">
+  <img src="https://img.shields.io/github/v/release/T0ls/jellyfin-share?logo=github&label=Release&labelColor=black&color=00A4DC&cacheSeconds=3600" alt="Latest Release">
+  <img src="https://img.shields.io/badge/Jellyfin%20Version-12.4-AA5CC3?logo=jellyfin&logoColor=00A4DC&labelColor=black" alt="Jellyfin Version">
+  <br><br>
+  <img src="https://img.shields.io/docker/pulls/t01s/jellyfin-share?logo=docker&logoColor=white&label=Docker%20Pulls&labelColor=black&color=00A4DC&cacheSeconds=600" alt="Docker Pulls">
+  <img src="https://img.shields.io/github/license/T0ls/jellyfin-share?label=License&labelColor=black&color=AA5CC3" alt="License">
+  <br><br>
+  <img alt="Jellyfin Share" src="https://raw.githubusercontent.com/T0ls/jellyfin-share/master/images/jellyfin-share.png" width="80%">
+</p>
+
 Each user keeps their own library. From a movie or series page, its owner selects **Manage sharing** and shares it with another user. jellyfin-share places a filesystem link to the item in the recipient’s library and tells Jellyfin to pick it up, so the recipient plays it from their own library, in any Jellyfin app. Unsharing removes the link. Opening a season or an episode shares the whole series.
 
 The image runs on `linux/amd64` and `linux/arm64`, next to Jellyfin.
