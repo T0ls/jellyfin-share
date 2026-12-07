@@ -168,25 +168,82 @@ Pin both image versions for deployments. The sidecar authenticates with the stan
 
 ## 3. Inject the Web client
 
-Export the index from the running Jellyfin container. The path below is for the official Jellyfin Docker image.
+The **Manage sharing** button is a script that must run inside Jellyfin Web. Load it with one of the two methods below, not both. Either way, the page must be opened through the proxy that routes `/jellyfin-share/*` to the sidecar, and `client.js` must load from that same origin.
+
+Only inject scripts you trust. They run with the privileges of the user’s Jellyfin Web session. If a Content Security Policy is present, allow the same-origin script and requests.
+
+### Option A: JavaScript Injector plugin (recommended)
+
+This method survives Jellyfin upgrades and needs no files mounted into the Jellyfin container. It requires two third-party plugins:
+
+- **JavaScript Injector** runs custom JavaScript in Jellyfin Web.
+- **File Transformation** lets JavaScript Injector serve that code without modifying `index.html` on disk. Without it, JavaScript Injector falls back to editing `index.html`, which fails in the official Docker image because the Web files belong to root and Jellyfin runs as another user.
+
+Third-party plugins run with the full privileges of the Jellyfin server. Review them before installing.
+
+1. Check your Jellyfin version in **Dashboard → About**.
+2. In **Dashboard → Plugins → Repositories**, add both plugin repositories:
+
+   | Plugin | Repository URL |
+   | --- | --- |
+   | File Transformation | `https://www.iamparadox.dev/jellyfin/plugins/manifest.json` |
+   | JavaScript Injector (Jellyfin 10.11) | `https://raw.githubusercontent.com/n00bcodr/jellyfin-plugins/main/10.11/manifest.json` |
+
+   For other Jellyfin versions, use the manifest listed in the [JavaScript Injector repository](https://github.com/n00bcodr/Jellyfin-JavaScript-Injector).
+3. In **Dashboard → Plugins → Catalog**, install **File Transformation** and **JavaScript Injector**, then restart Jellyfin.
+
+   ```sh
+   docker compose -f docker-compose.example.yml restart jellyfin
+   ```
+4. Open the **JavaScript Injector** settings, add a script with the loader below, enable it, and save.
+
+   ```js
+   (() => {
+       const src = '/jellyfin-share/client.js';
+       if (document.querySelector(`script[src="${src}"]`)) return;
+       const script = document.createElement('script');
+       script.src = src;
+       script.defer = true;
+       document.head.appendChild(script);
+   })();
+   ```
+
+   Paste this loader, not the contents of `client.js`. The client derives its API address from its own URL, `/jellyfin-share/client.js`. Code executed by the plugin would carry the plugin’s URL instead, so API requests would go to the wrong path.
+5. Reload Jellyfin Web with a hard refresh (Ctrl+F5) to bypass its cache.
+
+Remove the `web-index.html` bind mount from Option B if you added it earlier. The loader and the client both ignore a second copy, but one method is enough.
+
+### Option B: Patch `index.html`
+
+Use this method when you cannot install plugins. The patched file must be redone after **every** Jellyfin upgrade. A stale `index.html` references Web assets that no longer exist, and Jellyfin Web stops loading. Pin the Jellyfin image version and exclude it from automatic updaters such as Watchtower.
+
+1. Export the index from the running Jellyfin container. The path below is for the official Jellyfin Docker image.
+
+   ```sh
+   docker compose -f docker-compose.example.yml cp jellyfin:/jellyfin/jellyfin-web/index.html ./web-index.html
+   ```
+2. Add the script tag immediately before the closing `</body>`, and check that it appears once.
+
+   ```sh
+   grep -c '</body>' web-index.html    # must print 1
+   sed -i 's|</body>|<script defer src="/jellyfin-share/client.js"></script></body>|' web-index.html
+   grep -c 'jellyfin-share/client.js' web-index.html    # must print 1
+   ```
+3. Uncomment the `web-index.html` bind mount in the Compose file and recreate Jellyfin. Create the file before enabling the mount: if the source file is missing, Docker creates a directory in its place and Jellyfin Web breaks.
+
+   ```sh
+   docker compose -f docker-compose.example.yml up -d jellyfin
+   ```
+
+To upgrade Jellyfin, comment out the mount, recreate Jellyfin on the new version, and repeat these steps.
+
+### Verify
 
 ```sh
-docker compose -f docker-compose.example.yml cp jellyfin:/jellyfin/jellyfin-web/index.html ./web-index.html
+curl -s http://127.0.0.1:8096/jellyfin-share/client.js | head -1
 ```
 
-Add this tag immediately before the closing `</body>` in `web-index.html`.
-
-```html
-<script defer src="/jellyfin-share/client.js"></script>
-```
-
-Uncomment the `web-index.html` bind mount in the Compose file and recreate Jellyfin.
-
-```sh
-docker compose -f docker-compose.example.yml up -d jellyfin
-```
-
-For an existing Jellyfin deployment, use the equivalent bind mount or your existing Web script injection mechanism. A Jellyfin plugin that injects custom JavaScript into Jellyfin Web avoids patching `index.html` and survives upgrades; point it at the same script tag. If a CSP is present, allow the same-origin script and requests. Re-export and patch the index after each Jellyfin upgrade so it references the matching Web assets. Only inject scripts you trust. They run with the privileges of the user’s Jellyfin Web session.
+The response must be `/* Add share controls to Jellyfin Web item details pages. */`. HTML or an empty response means the proxy does not route `/jellyfin-share/*` to the sidecar. Then sign in as an owner, open one of their movies or series, and look for **Manage sharing** in the bottom-right corner.
 
 ## 4. Share and unshare
 
@@ -202,7 +259,7 @@ The injected client uses Jellyfin Web’s active API client where available, wit
 | Item falls outside the personal library | Verify the item path in Jellyfin and the paths in `USER_CONFIG`. Shared items are reserved for the original owner to manage. |
 | Share or unshare returns a conflict | Check whether a destination already exists or has been modified. Move unfamiliar files to a safe location before retrying. |
 | Share succeeded but the item is missing in Jellyfin | Confirm library access, filesystem permissions, and absolute symlink paths in the Jellyfin container. Check sidecar logs for update retries and run a library scan if needed. |
-| No sharing button | In your browser, verify that the patched index includes the script and that `/jellyfin-share/client.js` returns JavaScript. Reload and open an item’s details page. |
+| No sharing button | Verify that `/jellyfin-share/client.js` returns JavaScript from the address you opened Jellyfin with. Check that the JavaScript Injector script is enabled, or that the patched index includes the script tag. Hard-refresh the page and open a movie or series details page. On other item types the button is hidden. |
 | Original hardlinked item is gone | The recipient still has independent filesystem links. If the owner’s item is no longer available in Jellyfin, restore the original path and reindex before unsharing, or have the operator move the recipient’s entry aside. |
 | Sharing reports a filesystem permission error | Run the sidecar with the UID that owns the media, or grant it read and write access. With `fs.protected_hardlinks=1`, hardlinks require ownership of the file or read and write access to it. |
 | Unsharing names unexpected entries | Something wrote into the shared folder, often Jellyfin metadata. Move those entries away, mount media read-only for Jellyfin, and unshare again. |
