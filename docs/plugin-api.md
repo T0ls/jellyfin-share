@@ -209,6 +209,13 @@ Every error has the same body:
 
 Unknown routes answer `404` with code `not_found`. Treat any other code as a generic error and show its `message`.
 
+## Filesystem conventions
+
+The plugin relies on these, so they are part of the contract and change only with a new major version:
+
+- The first share into a library folder creates a regular file named `.jellyfin-share` directly in that folder. It stays there after the last share is removed.
+- A share is created directly inside a library folder of the recipient, under the original entry's name: a symlink to the original in symlink mode, or a folder or file of hardlinks in hardlink mode. So a symlink directly inside a folder holding `.jellyfin-share` is a symlink share.
+
 ## Versioning
 
 The version is in the path. Within v1, the sidecar may add routes, fields in responses, and error codes, so ignore unknown fields and treat `404 not_found` on a route as an older sidecar. Removing or changing fields, routes, or codes requires `/plugin/v2/`, served alongside v1 until the plugin moves.

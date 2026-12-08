@@ -38,7 +38,8 @@ PLUGIN_PREFIX = "/plugin/v1"
 PLUGIN_API_VERSION = 1
 PLUGIN_TOKEN_MIN = 32
 # Hidden file kept in folders that receive shares. Jellyfin skips library folders that look empty, which
-# would leave unshared items listed after the last one is removed.
+# would leave unshared items listed after the last one is removed. The plugin uses its name and location to
+# recognize symlink shares (docs/plugin-api.md, "Filesystem conventions"): keep them stable.
 MARKER = ".jellyfin-share"
 MARKER_TEXT = ("Created by jellyfin-share. It keeps Jellyfin scanning this library folder when it holds no other\n"
                "media, so unshared items disappear. Leave it in place while anything is shared into this folder.\n")

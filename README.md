@@ -19,7 +19,7 @@ The image runs on `linux/amd64` and `linux/arm64`, next to Jellyfin.
 
 ## How it works
 
-- **jellyfin-share** (this container) is the only component that writes to media folders. It creates and removes links, and reads users and libraries from Jellyfin with an API key. Jellyfin itself mounts media read-only.
+- **jellyfin-share** (this container) is the only component that writes to media folders. It creates and removes links, and reads users and libraries from Jellyfin with an API key. Jellyfin itself can mount media read-only, which is recommended.
 - **The [Jellyfin Share plugin](https://github.com/T0ls/jellyfin-share-plugin)** runs inside Jellyfin and is required. It adds the **Manage sharing** button to Jellyfin Web, checks who is signed in, and forwards share requests to jellyfin-share over the internal Docker network, authenticated with a shared token. Its settings page sets who owns each library. It also tells jellyfin-share right away when users or libraries change.
 
 jellyfin-share has no public port: only Jellyfin talks to it.
@@ -214,7 +214,9 @@ tv/
 - Shared items may contain only regular files and folders, no symbolic links.
 - The recipient must not already have an item with the same file or folder name.
 - Received items cannot be shared again. When ownership changes, the new owners manage existing shares.
-- Keep media read-only for Jellyfin. Otherwise Jellyfin writes metadata into shared folders, and unsharing refuses to remove files it did not create. If you cannot, disable **Save artwork into media folders**, NFO saving, and saving trickplay images next to media in every library.
+- Mounting media read-only for Jellyfin is recommended. If Jellyfin can write to media:
+  - Jellyfin may write metadata into shared folders, and unsharing then refuses to remove files it did not create. Disable **Save artwork into media folders**, NFO saving, and saving trickplay images, subtitles, and lyrics next to media in every library.
+  - Deleting a received item in Jellyfin could delete the owner’s files through a symlink share. The plugin, version 0.6.0.0 or later, refuses deletions of items reached through a symlink share.
 
 ## Hardlinks and symlinks
 
@@ -279,7 +281,7 @@ Version 2 requires the plugin, version 0.4.0.0 or later for the library settings
 | Filesystem permission error | Run jellyfin-share as the user that owns the media. With the host setting `fs.protected_hardlinks=1`, hardlinks require owning the file. |
 | `EXDEV` error | Hardlinks across filesystems or separate mounts. Use `LINK_MODE=auto`, or mount the common parent folder once. |
 | Conflict when sharing | The recipient already has an item with that name. |
-| Unsharing lists unexpected files | Something, often Jellyfin metadata, wrote into the shared folder. Move those files away, mount media read-only for Jellyfin, and unshare again. |
+| Unsharing lists unexpected files | Something, often Jellyfin metadata, wrote into the shared folder. Move those files away, mount media read-only for Jellyfin or disable the options in [Other rules](#other-rules), and unshare again. |
 | Shared item missing in Jellyfin | Check the recipient’s library access, file permissions, and that symlink targets exist at the same path inside the Jellyfin container. Run a library scan. |
 | Symlink cleanup skipped | Check that the owner’s storage is mounted. See [Symlinks](#symlinks). |
 | Container does not start | Read the log. Common causes: missing variables, an invalid `PLUGIN_TOKEN`, an unmounted media folder, or another jellyfin-share instance using the same state file. Do not edit the state file by hand. |
