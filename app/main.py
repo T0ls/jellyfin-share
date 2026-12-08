@@ -881,7 +881,8 @@ class ShareService:
         target_library = directory.target(recipient, kind, owner)
         if target_library is None:
             raise ApiError(400, "no_target_library",
-                           f"{directory.name(recipient)} has no {KIND_LABELS[kind]} library that receives shares from you")
+                           f"{directory.name(recipient)} has no {KIND_LABELS[kind]} library that receives "
+                           "shares from you")
         target_root = target_library.locations[0]
         target = entry(target_root, source.name)
         self.check_target_root(target)
