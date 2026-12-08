@@ -167,12 +167,13 @@ class Library(NamedTuple):
 class Directory:
     """Sharing configuration derived from Jellyfin users, libraries, and access, and the library settings."""
 
-    def __init__(self, users, owned, visible, targets, report):
-        self.users = users      # every Jellyfin user: id -> name
-        self.owned = owned      # user id -> libraries the user owns, so shares from
-        self.visible = visible  # enabled user id -> folders of the usable libraries the user can open
-        self.targets = targets  # (user id, kind) -> library that receives the user's shares of that kind
-        self.report = report    # libraries as GET /plugin/v1/libraries lists them
+    def __init__(self, users, enabled, owned, visible, receiving, report):
+        self.users = users          # every Jellyfin user: id -> name
+        self.enabled = enabled      # enabled user ids, sorted by name
+        self.owned = owned          # user id -> libraries the user owns, so shares from
+        self.visible = visible      # enabled user id -> folders of the usable libraries the user can open
+        self.receiving = receiving  # (user id, kind) -> [(users who can open it, library, senders or None)]
+        self.report = report        # libraries as GET /plugin/v1/libraries lists them
 
     @property
     def participants(self):
@@ -180,7 +181,17 @@ class Directory:
 
     @property
     def receivers(self):
-        return sorted({user_id for user_id, _ in self.targets}, key=self.sort_key)
+        return sorted({user_id for user_id, _ in self.receiving}, key=self.sort_key)
+
+    def target(self, user_id, kind, sender):
+        """The library that receives the sender's shares of this kind for the user, or None.
+
+        Among the receiving libraries that accept the sender: the one the fewest users can open, then by name.
+        """
+        options = [(count, library) for count, library, senders in self.receiving.get((user_id, kind), ())
+                   if senders is None or sender in senders]
+        return min(options, key=lambda option: (option[0], option[1].name.casefold(), option[1].id),
+                   default=(None, None))[1]
 
     def sort_key(self, user_id):
         return self.users[user_id].casefold(), user_id
@@ -216,7 +227,7 @@ LIBRARY_MODES = ("auto", "user", "everyone", "none")
 
 def check_setting(value):
     """A library setting in canonical form, or None if it is malformed."""
-    if not isinstance(value, dict) or not set(value) <= {"mode", "userId", "receive"}:
+    if not isinstance(value, dict) or not set(value) <= {"mode", "userId", "receive", "receiveFrom"}:
         return None
     mode, receive = value.get("mode"), value.get("receive", True)
     user_id = normalize_id(value["userId"]) if isinstance(value.get("userId"), str) else None
@@ -224,7 +235,16 @@ def check_setting(value):
         return None
     if mode == "user" and user_id is None:
         return None
-    return {"mode": mode, **({"userId": user_id} if mode == "user" else {}), "receive": receive}
+    setting = {"mode": mode, **({"userId": user_id} if mode == "user" else {}), "receive": receive}
+    if "receiveFrom" in value:
+        senders = value["receiveFrom"]
+        if not receive or not isinstance(senders, list) or not all(isinstance(item, str) for item in senders):
+            return None
+        ids = [normalize_id(item) for item in senders]
+        if None in ids:
+            return None
+        setting["receiveFrom"] = sorted(set(ids))
+    return setting
 
 
 def nested(first, second):
@@ -328,9 +348,10 @@ def build_directory(users, folders, settings):
             for user_id in holders:
                 visible.setdefault(user_id, set()).update(locations)
             if setting["receive"]:
+                senders = frozenset(setting["receiveFrom"]) if "receiveFrom" in setting else None
                 # Users with access to all libraries already see every original, so they never receive.
                 for user_id in regular:
-                    candidates.setdefault((user_id, kind), []).append((len(regular), library))
+                    candidates.setdefault((user_id, kind), []).append((len(regular), library, senders))
         report.append({
             "id": library_id, "name": entry_["name"], "kind": KIND_LABELS[kind], "locations": entry_["raw"],
             "setting": setting,
@@ -339,14 +360,22 @@ def build_directory(users, folders, settings):
             "receivesFor": [], "problems": problems,
         })
 
-    # Shares land in the receiving library the fewest users can open, then the first by name.
-    targets = {key: min(options, key=lambda option: (option[0], option[1].name.casefold(), option[1].id))[1]
-               for key, options in candidates.items()}
+    enabled = sorted(access, key=lambda user_id: (names[user_id].casefold(), user_id))
+    directory = Directory(names, enabled, {user_id: tuple(libraries) for user_id, libraries in owned.items()},
+                          {user_id: frozenset(roots) for user_id, roots in visible.items()}, candidates, report)
+    # For each recipient, the senders whose shares land in each library. "from" is None for every other user.
     by_id = {entry_["id"]: entry_ for entry_ in report}
-    for (user_id, _), library in sorted(targets.items(), key=lambda item: (names[item[0][0]].casefold(), item[0])):
-        by_id[library.id]["receivesFor"].append(person(user_id))
-    return Directory(names, {user_id: tuple(libraries) for user_id, libraries in owned.items()},
-                     {user_id: frozenset(roots) for user_id, roots in visible.items()}, targets, report)
+    for user_id, kind in sorted(candidates, key=lambda key: (names[key[0]].casefold(), key)):
+        others = [sender for sender in enabled if sender != user_id]
+        landing = {}
+        for sender in others:
+            library = directory.target(user_id, kind, sender)
+            if library:
+                landing.setdefault(library.id, []).append(sender)
+        for library_id, senders in landing.items():
+            by_id[library_id]["receivesFor"].append(
+                {**person(user_id), "from": None if senders == others else [person(sender) for sender in senders]})
+    return directory
 
 
 class LibraryEvents(FileSystemEventHandler):
@@ -519,7 +548,9 @@ class ShareService:
     def log_directory(directory):
         for library in directory.report:
             owners = ", ".join(owner["name"] for owner in library["owners"]) or "nobody"
-            receives = ", ".join(user["name"] for user in library["receivesFor"]) or "nobody"
+            receives = ", ".join(user["name"] + ("" if user["from"] is None else
+                                                 " (from " + (", ".join(s["name"] for s in user["from"])) + ")")
+                                 for user in library["receivesFor"]) or "nobody"
             log.info('Library "%s" (%s): owned by %s, receives shares for %s', library["name"], library["kind"],
                      owners, receives)
             for problem in library["problems"]:
@@ -530,15 +561,18 @@ class ShareService:
                         "plugin settings")
 
     def library_settings(self):
-        directory = self.ready()
-        return {"revision": self.state["libraries"]["revision"], "libraries": directory.report}
+        return self.libraries_body(self.ready())
+
+    def libraries_body(self, directory):
+        return {"revision": self.state["libraries"]["revision"],
+                "users": [{"id": user_id, "name": directory.name(user_id)} for user_id in directory.enabled],
+                "libraries": directory.report}
 
     def preview_library_settings(self, settings):
         """The libraries as save_library_settings() would leave them, without saving."""
         self.ready()
         with self.lock:
-            directory = build_directory(*self.jellyfin_data, settings)
-            return {"revision": self.state["libraries"]["revision"], "libraries": directory.report}
+            return self.libraries_body(build_directory(*self.jellyfin_data, settings))
 
     def save_library_settings(self, revision, settings):
         with self.lock:
@@ -666,7 +700,7 @@ class ShareService:
                       if s["source"] == str(source) and s["phase"] in ("active", "removing")}
         # Users who can already open the item's library would only get a duplicate.
         candidates = [user_id for user_id in directory.receivers
-                      if user_id != owner and (user_id, kind) in directory.targets
+                      if user_id != owner and directory.target(user_id, kind, owner)
                       and not directory.can_access(user_id, source.parent)]
         candidates += sorted(shared - set(candidates), key=lambda user_id: directory.name(user_id).casefold())
         return [{"id": user_id, "name": directory.name(user_id), "shared": user_id in shared}
@@ -843,7 +877,7 @@ class ShareService:
     def create(self, owner, recipient, kind, source, original, directory):
         if directory.can_access(recipient, source.parent):
             raise ApiError(400, "invalid_recipient", f"{directory.name(recipient)} can already open this item")
-        target_library = directory.targets.get((recipient, kind))
+        target_library = directory.target(recipient, kind, owner)
         if target_library is None:
             raise ApiError(400, "no_target_library",
                            f"{directory.name(recipient)} has no {KIND_LABELS[kind]} library that receives shares")
@@ -1156,6 +1190,7 @@ class LibrarySetting(BaseModel):
     mode: Literal[LIBRARY_MODES]
     userId: str | None = None
     receive: bool = True
+    receiveFrom: list[str] | None = None
 
 
 class LibrarySettings(BaseModel):

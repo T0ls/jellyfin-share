@@ -156,7 +156,7 @@ Owners of a library share its items and unshare them. In **Dashboard → Plugins
 
 Settings refer to users and libraries by ID, so renaming them changes nothing. A setting that no longer applies, for example an owner who was deleted or lost access, makes the library unshareable until it is fixed. The settings page shows why.
 
-- Shares go into a library of the recipient’s of the same type that has **Receives shares** enabled: the one the fewest users can access, then the first by name. Everyone who can access that library sees the shared item.
+- **Receives shares** sets whether a library receives shares, from everyone or only from chosen users. A share goes into a library of the recipient’s of the same type that receives from the user who shares: the one the fewest users can access, then the first by name. Everyone who can access that library sees the shared item.
 - Users who can already access the item’s library are not offered as recipients. Users with **Enable access to all libraries** therefore never receive.
 - In **Dashboard → Users → Access**, disable media deletion for users.
 - A folder must belong to one library only, and library folders must not be inside each other.
@@ -275,7 +275,7 @@ Version 2 requires the plugin, version 0.4.0.0 or later for the library settings
 | **Test connection** fails | The sidecar URL must be `http://jellyfin-share:8000` with both containers on the same Compose network, and the token must match `PLUGIN_TOKEN` exactly. Restart jellyfin-share after changing `.env`. |
 | “Sharing is not ready” | jellyfin-share cannot read users and libraries from Jellyfin. The log says why, usually a wrong `JELLYFIN_URL` or `JELLYFIN_API_KEY`. It retries every 15 seconds. |
 | A user cannot share | The plugin settings list each library’s owners and any problem. The library’s folders must be mounted in jellyfin-share at the same path as in Jellyfin. |
-| A user is not offered as a recipient | They can already access the item’s library, or none of their libraries of that type receives shares. |
+| A user is not offered as a recipient | They can already access the item’s library, or none of their libraries of that type receives shares from you. |
 | Filesystem permission error | Run jellyfin-share as the user that owns the media. With the host setting `fs.protected_hardlinks=1`, hardlinks require owning the file. |
 | `EXDEV` error | Hardlinks across filesystems or separate mounts. Use `LINK_MODE=auto`, or mount the common parent folder once. |
 | Conflict when sharing | The recipient already has an item with that name. |

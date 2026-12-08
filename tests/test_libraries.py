@@ -86,7 +86,7 @@ def test_report_lists_owners_access_and_receivers(make_service, media, client):
         "access": [{"id": ADMIN, "name": "Admin", "allLibraries": True},
                    {"id": ALICE, "name": "Alice", "allLibraries": False}],
         "owners": [{"id": ALICE, "name": "Alice"}],
-        "receivesFor": [{"id": ALICE, "name": "Alice"}],
+        "receivesFor": [{"id": ALICE, "name": "Alice", "from": None}],
         "problems": [],
     }
 
@@ -122,7 +122,7 @@ def test_unmounted_and_overlapping_folders_are_reported(make_service, media, cli
         assert [p["code"] for p in entry["problems"]] == ["folders_overlap"] and entry["owners"] == []
     assert roots["alice"]["movies"] not in service.directory.all_roots()
     # Bob still receives in his own library.
-    assert service.directory.targets[(BOB, "movies")].locations[0] == roots["bob"]["movies"]
+    assert service.directory.target(BOB, "movies", ALICE).locations[0] == roots["bob"]["movies"]
 
 
 # --- Settings ----------------------------------------------------------------------------------
@@ -184,10 +184,11 @@ def test_receive_setting_chooses_the_target_library(make_service, family, media,
     # Carol also opens Bob Movies. Her own library has fewer users, so it receives.
     service.fake.users[CAROL]["Policy"]["EnabledFolders"].append(BOB_MOVIES)
     service.refresh()
-    assert service.directory.targets[(CAROL, "movies")].id == CAROL_MOVIES
+    assert service.directory.target(CAROL, "movies", ALICE).id == CAROL_MOVIES
     body = save(client, {CAROL_MOVIES: {"mode": "auto", "receive": False},
                          FAMILY: {"mode": "user", "userId": ALICE}}).json()
-    assert library(body, BOB_MOVIES)["receivesFor"] == [{"id": BOB, "name": "Bob"}, {"id": CAROL, "name": "Carol"}]
+    assert library(body, BOB_MOVIES)["receivesFor"] == [{"id": BOB, "name": "Bob", "from": None},
+                                                        {"id": CAROL, "name": "Carol", "from": None}]
     names(item(client, ALICE, "PUT", CAROL))
     assert (roots["bob"]["movies"] / "Film.mkv").exists()
     save(client, {BOB_MOVIES: {"mode": "auto", "receive": False}, CAROL_MOVIES: {"mode": "auto", "receive": False},
@@ -293,7 +294,7 @@ def test_preview_shows_the_effect_without_saving(make_service, family, client, m
     # Nothing changed: stored settings, revision, live owners, and no Jellyfin request.
     assert (tmp_path / "state" / "shares.json").read_text() == stored
     assert library(libraries(client), FAMILY)["setting"]["mode"] == "everyone"
-    assert service.directory.targets[(CAROL, "movies")].id == CAROL_MOVIES
+    assert service.directory.target(CAROL, "movies", ALICE).id == CAROL_MOVIES
     assert service.fake.requests == []
 
 
@@ -320,3 +321,68 @@ def test_preview_needs_token_and_readiness(make_service, client):
     make_service(refresh=False)
     assert client.post("/plugin/v1/libraries/preview", json={"libraries": {}}).status_code == 401
     error(client.post("/plugin/v1/libraries/preview", headers=AUTH, json={"libraries": {}}), 503, "not_ready")
+
+
+# --- Receiving from chosen users ---------------------------------------------------------------
+
+def test_report_lists_enabled_users(make_service, family, client):
+    service = make_service()
+    service.fake.users[BOB]["Policy"]["IsDisabled"] = True
+    service.refresh()
+    assert libraries(client)["users"] == [{"id": ADMIN, "name": "Admin"}, {"id": ALICE, "name": "Alice"},
+                                          {"id": CAROL, "name": "Carol"}]
+
+
+def test_receive_from_limits_who_can_share_with_the_user(make_service, family, client):
+    make_service()
+    body = save(client, {FAMILY: {"mode": "user", "userId": ALICE},
+                         CAROL_MOVIES: {"mode": "auto", "receiveFrom": [BOB]}}).json()
+    assert library(body, CAROL_MOVIES)["setting"] == {"mode": "auto", "receive": True, "receiveFrom": [BOB]}
+    assert library(body, CAROL_MOVIES)["receivesFor"] == [
+        {"id": CAROL, "name": "Carol", "from": [{"id": BOB, "name": "Bob"}]}]
+    # Carol accepts shares from Bob only, so Alice cannot share with her.
+    assert names(item(client, ALICE)) == []
+    error(item(client, ALICE, "PUT", CAROL), 400, "no_target_library")
+    # An empty list accepts nobody.
+    body = save(client, {FAMILY: {"mode": "user", "userId": ALICE},
+                         CAROL_MOVIES: {"mode": "auto", "receiveFrom": []}}).json()
+    assert library(body, CAROL_MOVIES)["receivesFor"] == []
+    body = save(client, {FAMILY: {"mode": "user", "userId": ALICE},
+                         CAROL_MOVIES: {"mode": "auto", "receiveFrom": [ALICE]}}).json()
+    assert names(item(client, ALICE, "PUT", CAROL)) == [("Carol", True)]
+    assert (family["carol"] / "Film.mkv").exists()
+
+
+def test_each_sender_gets_the_library_that_accepts_them(make_service, family, client):
+    service = make_service()
+    # Carol also opens Bob Movies, which has more users, so her own library is preferred when it accepts.
+    service.fake.users[CAROL]["Policy"]["EnabledFolders"].append(BOB_MOVIES)
+    service.refresh()
+    body = save(client, {CAROL_MOVIES: {"mode": "auto", "receiveFrom": [BOB]}}).json()
+    directory = service.directory
+    assert directory.target(CAROL, "movies", BOB).id == CAROL_MOVIES
+    assert directory.target(CAROL, "movies", ALICE).id == BOB_MOVIES
+    assert library(body, BOB_MOVIES)["receivesFor"] == [
+        {"id": BOB, "name": "Bob", "from": None},
+        {"id": CAROL, "name": "Carol", "from": [{"id": ADMIN, "name": "Admin"}, {"id": ALICE, "name": "Alice"}]}]
+    assert library(body, CAROL_MOVIES)["receivesFor"] == [
+        {"id": CAROL, "name": "Carol", "from": [{"id": BOB, "name": "Bob"}]}]
+
+
+@pytest.mark.parametrize("setting", [
+    {"mode": "auto", "receive": False, "receiveFrom": [ALICE]},
+    {"mode": "auto", "receiveFrom": ALICE},
+    {"mode": "auto", "receiveFrom": ["alice"]},
+    {"mode": "auto", "receiveFrom": [1]},
+])
+def test_malformed_receive_from_is_rejected(make_service, family, client, setting):
+    make_service()
+    error(save(client, {CAROL_MOVIES: setting}), 400, "invalid_request")
+    error(preview(client, {CAROL_MOVIES: setting}), 400, "invalid_request")
+
+
+def test_receive_from_ids_are_normalized(make_service, family, client):
+    make_service()
+    dashed = f"{BOB[:8]}-{BOB[8:12]}-{BOB[12:16]}-{BOB[16:20]}-{BOB[20:]}".upper()
+    body = save(client, {CAROL_MOVIES: {"mode": "auto", "receiveFrom": [dashed, BOB, ALICE]}}).json()
+    assert library(body, CAROL_MOVIES)["setting"]["receiveFrom"] == sorted([ALICE, BOB])

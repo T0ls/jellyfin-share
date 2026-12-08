@@ -47,9 +47,9 @@ Every movie and series library has a setting, chosen by an administrator in the 
 - A setting that cannot apply, such as a `userId` that is deleted, disabled, or has no access, gives the library no owners and a problem in `GET /plugin/v1/libraries`. It never falls back to a broader mode.
 - Shares already made stay in place when ownership changes. The new owners manage them. A library without owners keeps its shares until it gets an owner again.
 
-Receiving is separate from owning. A share goes into one library of the recipient's of the same kind: among the libraries with `receive: true` that the recipient can open, the one the fewest users can open, then the first by name. Everyone who can open that library sees the shared item.
+Receiving is separate from owning. A library with `receive: true` receives shares from every user, or, when `receiveFrom` lists user IDs, only from those users. The sender is the acting user who shares, not the item's library owners. A share goes into one library of the recipient's of the same kind: among the libraries the recipient can open that receive from the sender, the one the fewest users can open, then the first by name. Different senders can therefore land in different libraries of the same recipient. Everyone who can open that library sees the shared item.
 
-The recipients of an item are the enabled users with such a library, except the acting user and anyone who can already open the item's library. Users with access to all libraries are therefore never recipients.
+The recipients of an item are the enabled users with a library that receives from the acting user, except the acting user and anyone who can already open the item's library. Users with access to all libraries are therefore never recipients.
 
 ## Endpoints
 
@@ -82,6 +82,8 @@ The movie and series libraries, their settings, and what the sidecar derives fro
 ```json
 {
   "revision": 7,
+  "users": [{"id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "Alice"},
+            {"id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "name": "Bob"}],
   "libraries": [
     {
       "id": "11111111111111111111111111111111",
@@ -92,7 +94,7 @@ The movie and series libraries, their settings, and what the sidecar derives fro
       "access": [{"id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "Alice", "allLibraries": false},
                  {"id": "cccccccccccccccccccccccccccccccc", "name": "Admin", "allLibraries": true}],
       "owners": [{"id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "Alice"}],
-      "receivesFor": [{"id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "Alice"}],
+      "receivesFor": [{"id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "Alice", "from": null}],
       "problems": []
     }
   ]
@@ -100,10 +102,12 @@ The movie and series libraries, their settings, and what the sidecar derives fro
 ```
 
 - `revision`: increases with every saved change. Send it back in `PUT`.
+- `users`: every enabled user, sorted by name. Offer these for `receiveFrom`. Sidecars before 2.2.0 send no `users` and reject `receiveFrom` with `400 invalid_request`: hide the sender choice when `users` is missing.
 - `kind`: `movie` or `series`. `locations`: the library folders, as in Jellyfin.
-- `setting`: as stored. `userId` is present when `mode` is `user`.
+- `setting`: as stored. `userId` is present when `mode` is `user`. `receiveFrom` is present only when the library receives from chosen users, sorted. IDs of users deleted or disabled since stay in it and are ignored.
 - `access`: the enabled users who can open the library, sorted by name. Offer these for `mode: user`.
-- `owners`: who can share from the library now. `receivesFor`: the users whose shares of this kind land here.
+- `owners`: who can share from the library now.
+- `receivesFor`: the users whose shares of this kind land here. `from` is `null` when every other enabled user's shares land here, or the list of senders whose shares do: senders the library does not accept, or that another library of the recipient takes first, are left out.
 - `problems`: why the library cannot be used as configured, each `{"code", "message"}`. Codes: `no_single_user` (`auto` with zero or several users), `owner_unavailable` (the `user` is deleted or disabled), `owner_without_access`, `folder_unavailable` (a folder is not mounted in the sidecar at the same path), `folders_overlap` (a folder contains or is inside another library's folder). A library with `folder_unavailable` on all folders or with `folders_overlap` is not used at all.
 
 Libraries are listed by name. A setting for a library that no longer exists is kept but not listed.
@@ -117,14 +121,16 @@ Replaces the settings. Answers `200` with the same body as `GET`.
   "revision": 7,
   "libraries": {
     "11111111111111111111111111111111": {"mode": "user", "userId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
-    "22222222222222222222222222222222": {"mode": "everyone", "receive": false}
+    "22222222222222222222222222222222": {"mode": "everyone", "receive": false},
+    "33333333333333333333333333333333": {"mode": "auto", "receiveFrom": ["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]}
   }
 }
 ```
 
 - Libraries not listed go back to `{"mode": "auto", "receive": true}`. `receive` defaults to `true`.
+- `receiveFrom` is optional and allowed only with `receive: true`. Leave it out to receive from every user. An empty list receives from nobody, like `receive: false`.
 - `revision` must equal the current one, or the route answers `409 conflict` without changes: another administrator saved in the meantime. Reload and retry.
-- Settings are checked for form only: a malformed ID, an unknown `mode`, a missing or extra `userId` answer `400 invalid_request`. A setting that cannot apply is saved and reported in `problems`.
+- Settings are checked for form only: a malformed ID, an unknown `mode`, a missing or extra `userId`, or a `receiveFrom` that is not a list of user IDs or comes with `receive: false` answer `400 invalid_request`. A setting that cannot apply is saved and reported in `problems`.
 - The change applies at once: no refresh is needed.
 
 ### `POST /plugin/v1/libraries/preview`
@@ -186,7 +192,7 @@ Every error has the same body:
 | 400 | `unsupported_item` | The item is not a movie, series, season, or episode |
 | 400 | `layout_not_shareable` | Share only: the item's folder is not dedicated to it (several movies in one folder, a movie nested too deep, a series not directly inside the library) |
 | 400 | `invalid_recipient` | The recipient is the acting user, or (share only) not a Jellyfin user or already able to open the item's library |
-| 400 | `no_target_library` | The recipient has no library of this kind that receives shares |
+| 400 | `no_target_library` | The recipient has no library of this kind that receives shares from the acting user |
 | 400 | `unsupported_media` | Share only: the item contains entries that cannot be linked (special files, hardlinks across filesystems when `LINK_MODE=hardlink`) |
 | 401 | `unauthorized` | Missing or wrong token |
 | 403 | `not_participant` | The acting user owns no movie or series library |

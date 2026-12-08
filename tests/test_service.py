@@ -322,7 +322,7 @@ def test_new_user_is_picked_up_on_refresh(make_service, media, tmp_path):
     make_service.fake.add_library("Carol Movies", "movies", [folder], [carol], 9)
     assert carol not in service.directory.owned
     service.refresh()
-    assert service.directory.targets[(carol, "movies")].locations[0] == folder
+    assert service.directory.target(carol, "movies", ALICE).locations[0] == folder
 
 
 def test_version_1_state_is_migrated(make_service, media):
@@ -360,7 +360,7 @@ def test_first_share_into_empty_library_requests_scan(make_service, media):
     second = write(roots["alice"]["movies"] / "Second.mkv")
     service.create(ALICE, BOB, "movies", first, first, service.directory)
     service.create(ALICE, BOB, "movies", second, second, service.directory)
-    library = service.directory.targets[(BOB, "movies")].id
+    library = service.directory.target(BOB, "movies", ALICE).id
     refreshes = [update[2] for update in service.state["updates"].values()]
     assert sorted(refreshes, key=str) == sorted([library, None], key=str)
     service.worker.start()
