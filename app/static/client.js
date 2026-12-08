@@ -8,10 +8,20 @@
     const style = document.createElement('style');
     style.id = 'jellyfin-share-style';
     style.textContent = `
+        /* Only the icon until hovered or focused, then the label slides out. */
         #jellyfin-share-control { position: fixed; bottom: 1rem; right: 1rem; z-index: 1000; margin: 0;
-            display: inline-flex; align-items: center; gap: 0.5em; padding: 0.6em 1.2em; border-radius: 2em;
-            box-shadow: 0 0.2em 0.8em rgba(0, 0, 0, 0.4); }
-        #jellyfin-share-control .material-icons { font-size: 1.3em; }
+            display: inline-flex; align-items: center; gap: 0; padding: 0.75em; border-radius: 2em;
+            box-shadow: 0 0.2em 0.8em rgba(0, 0, 0, 0.4); transition: gap 0.2s ease, padding 0.2s ease; }
+        #jellyfin-share-control .material-icons { font-size: 1.4em; }
+        #jellyfin-share-control .jfs-control-label { max-width: 0; overflow: hidden; white-space: nowrap; opacity: 0;
+            transition: max-width 0.25s ease, opacity 0.2s ease; }
+        #jellyfin-share-control:hover, #jellyfin-share-control:focus-visible {
+            gap: 0.5em; padding: 0.75em 1.2em 0.75em 0.9em; }
+        #jellyfin-share-control:hover .jfs-control-label,
+        #jellyfin-share-control:focus-visible .jfs-control-label { max-width: 12em; opacity: 1; }
+        @media (prefers-reduced-motion: reduce) {
+            #jellyfin-share-control, #jellyfin-share-control .jfs-control-label { transition: none; }
+        }
         .jfs-dialog { padding: 0; width: min(92vw, 28rem); max-height: 80vh; overflow: hidden; margin: 10vh auto auto;
             border: 1px solid rgba(128, 128, 128, 0.35); border-radius: 0.5em;
             box-shadow: 0 0.5em 2em rgba(0, 0, 0, 0.5); }
@@ -67,7 +77,10 @@
     controlIcon.className = 'material-icons share';
     controlIcon.setAttribute('aria-hidden', 'true');
     const controlLabel = document.createElement('span');
+    controlLabel.className = 'jfs-control-label';
     controlLabel.textContent = 'Manage sharing';
+    // The label is hidden until hover, so name the button for screen readers.
+    control.setAttribute('aria-label', 'Manage sharing');
     control.append(controlIcon, controlLabel);
     control.style.display = 'none';
 
