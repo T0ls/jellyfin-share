@@ -28,7 +28,7 @@ Every request carries:
 
 IDs (users, items, and libraries) are Jellyfin GUIDs, accepted as 32 hex digits (`Guid.ToString("N")`) or in the dashed form, in either case. Responses always use 32 lowercase hex digits. A library ID is the library's item ID, `ItemId` in `GET /Library/VirtualFolders`.
 
-Only `PUT /plugin/v1/libraries` takes a request body, as JSON with `Content-Type: application/json`. Responses are JSON and carry `Cache-Control: no-store`.
+Only `PUT /plugin/v1/libraries` and `POST /plugin/v1/libraries/preview` take a request body, as JSON with `Content-Type: application/json`. Responses are JSON and carry `Cache-Control: no-store`.
 
 Share and unshare operations are serialized in the sidecar and can take a while for large folders (one hardlink per file). Use a timeout of at least 60 seconds for `PUT` and `DELETE`.
 
@@ -126,6 +126,16 @@ Replaces the settings. Answers `200` with the same body as `GET`.
 - `revision` must equal the current one, or the route answers `409 conflict` without changes: another administrator saved in the meantime. Reload and retry.
 - Settings are checked for form only: a malformed ID, an unknown `mode`, a missing or extra `userId` answer `400 invalid_request`. A setting that cannot apply is saved and reported in `problems`.
 - The change applies at once: no refresh is needed.
+
+### `POST /plugin/v1/libraries/preview`
+
+Computes the libraries as `PUT /plugin/v1/libraries` would leave them, without saving anything or changing `revision`. For the settings page, to show owners, receivers, and problems while the administrator edits. No `X-Jellyfin-User-Id`.
+
+- Request body: the same as `PUT`. `revision` is optional and not checked: a preview never conflicts.
+- Answers `200` with the same body as `GET`. `revision` is the current one, and each `setting` is the previewed one.
+- A malformed body answers `400 invalid_request`, as for `PUT`. `not_ready` and the other errors are the same as for `GET`.
+- The preview uses the users and libraries the sidecar last read from Jellyfin, so it costs no Jellyfin request and can be called on every change (debounce it).
+- Sidecars before 2.1.0 answer `404 not_found`. Show the stored values and note that saving shows the effect.
 
 ### `GET /plugin/v1/items/{itemId}`
 

@@ -533,6 +533,13 @@ class ShareService:
         directory = self.ready()
         return {"revision": self.state["libraries"]["revision"], "libraries": directory.report}
 
+    def preview_library_settings(self, settings):
+        """The libraries as save_library_settings() would leave them, without saving."""
+        self.ready()
+        with self.lock:
+            directory = build_directory(*self.jellyfin_data, settings)
+            return {"revision": self.state["libraries"]["revision"], "libraries": directory.report}
+
     def save_library_settings(self, revision, settings):
         with self.lock:
             libraries = self.state["libraries"]
@@ -1157,6 +1164,10 @@ class LibrarySettings(BaseModel):
     libraries: dict[str, LibrarySetting]
 
 
+class LibraryPreview(LibrarySettings):
+    revision: int | None = None  # accepted for symmetry with PUT, never checked
+
+
 @app.get("/health")
 def health():
     return {"status": "ok"}
@@ -1220,6 +1231,17 @@ def plugin_libraries(authorization: str | None = Header(default=None)):
 def plugin_save_libraries(body: LibrarySettings, authorization: str | None = Header(default=None)):
     service = app.state.service
     service.check_plugin_token(authorization)
+    return service.save_library_settings(body.revision, library_settings(body))
+
+
+@app.post(PLUGIN_PREFIX + "/libraries/preview")
+def plugin_preview_libraries(body: LibraryPreview, authorization: str | None = Header(default=None)):
+    service = app.state.service
+    service.check_plugin_token(authorization)
+    return service.preview_library_settings(library_settings(body))
+
+
+def library_settings(body):
     settings = {}
     for key, value in body.libraries.items():
         library_id = normalize_id(key)
@@ -1228,7 +1250,7 @@ def plugin_save_libraries(body: LibrarySettings, authorization: str | None = Hea
             raise ApiError(400, "invalid_request", f"Invalid setting for library {key}. Library IDs must be "
                                                    "Jellyfin IDs, and userId is required exactly when mode is user")
         settings[library_id] = setting
-    return service.save_library_settings(body.revision, settings)
+    return settings
 
 
 @app.get(PLUGIN_PREFIX + "/items/{item_id}")

@@ -268,3 +268,55 @@ def test_removed_variables_are_reported(make_service, monkeypatch, caplog):
     monkeypatch.setenv("TARGET_LIBRARIES", "Alice Movies")
     make_service()
     assert "TARGET_LIBRARIES is no longer used" in caplog.text
+
+
+# --- Preview -----------------------------------------------------------------------------------
+
+def preview(client, settings, **extra):
+    return client.post("/plugin/v1/libraries/preview", headers=AUTH, json={"libraries": settings, **extra})
+
+
+def test_preview_shows_the_effect_without_saving(make_service, family, client, media):
+    tmp_path, _ = media
+    service = make_service()
+    save(client, {FAMILY: {"mode": "everyone"}})
+    stored = (tmp_path / "state" / "shares.json").read_text()
+    service.fake.requests.clear()
+    response = preview(client, {FAMILY: {"mode": "user", "userId": ALICE}, CAROL_MOVIES: {"mode": "auto",
+                                                                                          "receive": False}})
+    assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+    body = response.json()
+    assert body["revision"] == 1
+    assert library(body, FAMILY)["setting"] == {"mode": "user", "userId": ALICE, "receive": True}
+    assert library(body, FAMILY)["owners"] == [{"id": ALICE, "name": "Alice"}]
+    assert library(body, CAROL_MOVIES)["receivesFor"] == []
+    # Nothing changed: stored settings, revision, live owners, and no Jellyfin request.
+    assert (tmp_path / "state" / "shares.json").read_text() == stored
+    assert library(libraries(client), FAMILY)["setting"]["mode"] == "everyone"
+    assert service.directory.targets[(CAROL, "movies")].id == CAROL_MOVIES
+    assert service.fake.requests == []
+
+
+def test_preview_reports_problems_and_ignores_revision(make_service, family, client):
+    make_service()
+    body = preview(client, {FAMILY: {"mode": "user", "userId": CAROL}}, revision=99).json()
+    assert [p["code"] for p in library(body, FAMILY)["problems"]] == ["owner_without_access"]
+    assert body["revision"] == 0
+
+
+@pytest.mark.parametrize("body", [
+    {"libraries": {FAMILY: {"mode": "user"}}},
+    {"libraries": {"family": {"mode": "auto"}}},
+    {"revision": "0", "libraries": {}},
+    {},
+])
+def test_malformed_preview_is_rejected(make_service, family, client, body):
+    make_service()
+    error(client.post("/plugin/v1/libraries/preview", headers=AUTH, json=body), 400, "invalid_request")
+
+
+def test_preview_needs_token_and_readiness(make_service, client):
+    make_service.fake.available = False
+    make_service(refresh=False)
+    assert client.post("/plugin/v1/libraries/preview", json={"libraries": {}}).status_code == 401
+    error(client.post("/plugin/v1/libraries/preview", headers=AUTH, json={"libraries": {}}), 503, "not_ready")
