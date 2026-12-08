@@ -16,7 +16,7 @@ services:
       # - /mnt/disk2/bob:/mnt/disk2/bob:ro
 
   jellyfin-share:
-    image: ${SHARE_IMAGE:-t01s/jellyfin-share:2.1.1}
+    image: ${SHARE_IMAGE:-t01s/jellyfin-share:2.2.0}
     build: .
     user: "${PUID:-1000}:${PGID:-1000}"
     restart: unless-stopped
