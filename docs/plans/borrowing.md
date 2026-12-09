@@ -1,4 +1,4 @@
-# Plan: borrowing (status: in progress since 2026-12-09)
+# Plan: borrowing (status: released 2026-12-09, sidecar 2.3.0 and plugin 0.7.0.0)
 
 Decided 2026-12-09: model A, self-service lending. Today an owner pushes an item to a recipient. Borrowing lets a
 recipient pull an item from a library that has been opened to them for lending, without asking each time. The
@@ -170,12 +170,11 @@ Hand this section to the plugin session. It edits only its own repo.
 
 ## Progress
 
-- 2026-12-09, sidecar: settings, directory, catalog, borrows, received, client, tests and README done in the
-  working tree. Not committed or released yet. Waiting for the plugin e2e.
+- 2026-12-09, sidecar: released as 2.3.0 (tag v2.3.0).
 - 2026-12-09, plugin 0.7.0.0 (from its session): done, not committed. Unit tests, run-libraries.sh, run.sh against
   this working tree on Jellyfin 12.4, browser.mjs with this client.js (borrow from the catalog, return from the
-  item page, owner revokes) and run-deletion.sh (a borrowed symlink is protected) all pass. Release order: sidecar
-  2.3.0 first, then plugin v0.7.0.0.
+  item page, owner revokes) and run-deletion.sh (a borrowed symlink is protected) all pass. Released as v0.7.0.0
+  (plugin commit 97e5424) after a rerun of the full e2e against sidecar 22b0ac5.
 - Posters (checked by the plugin session on 12.4): `Items/{id}/Images/Primary` answers 200 without an
   Authorization header, even for a user without access, and 404 with that user's token in the header. The client
   therefore uses a plain `<img src>` built with `ApiClient.getUrl`, never `fetch`. No proxy for now. If a future
