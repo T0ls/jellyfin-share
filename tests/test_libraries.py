@@ -82,11 +82,12 @@ def test_report_lists_owners_access_and_receivers(make_service, media, client):
     assert library(body, ALICE_MOVIES) == {
         "id": ALICE_MOVIES, "name": "Alice Movies", "kind": "movie",
         "locations": [str(roots["alice"]["movies"])],
-        "setting": {"mode": "auto", "receive": True},
+        "setting": {"mode": "auto", "receive": True, "lend": False},
         "access": [{"id": ADMIN, "name": "Admin", "allLibraries": True},
                    {"id": ALICE, "name": "Alice", "allLibraries": False}],
         "owners": [{"id": ALICE, "name": "Alice"}],
         "receivesFor": [{"id": ALICE, "name": "Alice", "from": None}],
+        "lendsTo": [],
         "problems": [],
     }
 
@@ -132,7 +133,7 @@ def test_chosen_owner_shares_with_users_who_cannot_see_the_library(make_service,
     body = save(client, {FAMILY: {"mode": "user", "userId": ALICE}}).json()
     assert body["revision"] == 1
     entry = library(body, FAMILY)
-    assert entry["setting"] == {"mode": "user", "userId": ALICE, "receive": True}
+    assert entry["setting"] == {"mode": "user", "userId": ALICE, "receive": True, "lend": False}
     assert entry["owners"] == [{"id": ALICE, "name": "Alice"}] and entry["problems"] == []
     # Bob already opens Family Movies and Admin opens everything: only Carol can receive.
     assert names(item(client, ALICE)) == [("Carol", False)]
@@ -288,7 +289,7 @@ def test_preview_shows_the_effect_without_saving(make_service, family, client, m
     assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
     body = response.json()
     assert body["revision"] == 1
-    assert library(body, FAMILY)["setting"] == {"mode": "user", "userId": ALICE, "receive": True}
+    assert library(body, FAMILY)["setting"] == {"mode": "user", "userId": ALICE, "receive": True, "lend": False}
     assert library(body, FAMILY)["owners"] == [{"id": ALICE, "name": "Alice"}]
     assert library(body, CAROL_MOVIES)["receivesFor"] == []
     # Nothing changed: stored settings, revision, live owners, and no Jellyfin request.
@@ -337,7 +338,7 @@ def test_receive_from_limits_who_can_share_with_the_user(make_service, family, c
     make_service()
     body = save(client, {FAMILY: {"mode": "user", "userId": ALICE},
                          CAROL_MOVIES: {"mode": "auto", "receiveFrom": [BOB]}}).json()
-    assert library(body, CAROL_MOVIES)["setting"] == {"mode": "auto", "receive": True, "receiveFrom": [BOB]}
+    assert library(body, CAROL_MOVIES)["setting"] == {"mode": "auto", "receive": True, "receiveFrom": [BOB], "lend": False}
     assert library(body, CAROL_MOVIES)["receivesFor"] == [
         {"id": CAROL, "name": "Carol", "from": [{"id": BOB, "name": "Bob"}]}]
     # Carol accepts shares from Bob only, so Alice cannot share with her.

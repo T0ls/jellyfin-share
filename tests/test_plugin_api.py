@@ -88,11 +88,11 @@ def test_share_round_trip(film, client):
     service, target = film
     state = call(client, "GET", f"/items/{item_id(1)}").json()
     assert state == {"itemId": item_id(1), "kind": "movie",
-                     "recipients": [{"id": BOB, "name": "Bob", "shared": False}]}
+                     "recipients": [{"id": BOB, "name": "Bob", "shared": False, "borrowed": False}]}
 
     response = call(client, "PUT", f"/items/{item_id(1)}/shares/{BOB}")
     assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
-    assert response.json()["recipients"] == [{"id": BOB, "name": "Bob", "shared": True}]
+    assert response.json()["recipients"] == [{"id": BOB, "name": "Bob", "shared": True, "borrowed": False}]
     assert target.exists()
     # Sharing again is a no-op.
     assert call(client, "PUT", f"/items/{item_id(1)}/shares/{BOB}").json()["recipients"][0]["shared"]

@@ -158,6 +158,7 @@ Settings refer to users and libraries by ID, so renaming them changes nothing. A
 
 - **Receives shares** sets whether a library receives shares, from everyone or only from chosen users. A share goes into a library of the recipient’s of the same type that receives from the user who shares: the one the fewest users can access, then the first by name. Everyone who can access that library sees the shared item.
 - Users who can already access the item’s library are not offered as recipients. Users with **Enable access to all libraries** therefore never receive.
+- **Lends** (off by default, sidecar 2.3.0 and plugin 0.7.0.0 or later) lets users borrow from the library themselves, everyone or only chosen users. Borrowers see the library's titles and posters in a catalog, and a borrow goes into one of their receiving libraries, as a share would. Users who can already access the library, and users with **Enable access to all libraries**, never borrow. Turn it on only for libraries whose titles you are happy for those users to see.
 - In **Dashboard → Users → Access**, disable media deletion for users.
 - A folder must belong to one library only, and library folders must not be inside each other.
 - The first share into a folder adds a hidden `.jellyfin-share` file there. It keeps Jellyfin scanning the folder after the last share is removed. Leave it in place.
@@ -257,6 +258,8 @@ Large libraries may exceed the host’s inotify limit. The log then says so, and
 ## Usage
 
 Sign in to Jellyfin Web, open a movie or series you own, select **Manage sharing**, and choose **Share** or **Unshare** next to a user. Jellyfin may take a moment to show the change in the recipient’s library.
+
+If a library is lent to you, select **Borrow** on the home page or a library view, pick the library, and choose **Borrow** next to a title. It appears in your library shortly. Choose **Return** there, or on the item’s page under the same button, to remove it again. Recipients can also return items shared with them. Owners see borrowers in **Manage sharing** and can remove a borrow with **Unshare**.
 
 Sharing is managed from Jellyfin Web in a browser. Recipients can watch shared items in any Jellyfin app.
 

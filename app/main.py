@@ -20,7 +20,7 @@ from typing import Literal, NamedTuple
 from uuid import uuid4
 
 import httpx
-from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
@@ -165,16 +165,54 @@ class Library(NamedTuple):
     id: str
 
 
+class LibraryInfo(NamedTuple):
+    library: Library
+    holders: tuple  # enabled users who can open the library, users with access to all libraries first
+    owners: tuple
+
+
+class Loan(NamedTuple):
+    """A library lent to a user, and the user's library that borrows from it land in."""
+    info: LibraryInfo
+    target: Library
+
+
 class Directory:
     """Sharing configuration derived from Jellyfin users, libraries, and access, and the library settings."""
 
-    def __init__(self, users, enabled, owned, visible, receiving, report):
+    def __init__(self, users, enabled, owned, visible, receiving, report, libraries=None, lending=None):
         self.users = users          # every Jellyfin user: id -> name
         self.enabled = enabled      # enabled user ids, sorted by name
         self.owned = owned          # user id -> libraries the user owns, so shares from
         self.visible = visible      # enabled user id -> folders of the usable libraries the user can open
         self.receiving = receiving  # (user id, kind) -> [(users who can open it, library, senders or None)]
         self.report = report        # libraries as GET /plugin/v1/libraries lists them
+        self.libraries = libraries or {}  # library id -> LibraryInfo, usable libraries only
+        self.lending = lending or {}      # user id -> [Loan], libraries the user may borrow from, by name
+
+    def loan(self, user_id, library_id):
+        return next((loan for loan in self.lending.get(user_id, ()) if loan.info.library.id == library_id), None)
+
+    def library_at(self, path):
+        """The usable library with a folder that contains the path (not the folder itself), or None."""
+        for info in self.libraries.values():
+            if any(path != root and path.is_relative_to(root) for root in info.library.locations):
+                return info
+        return None
+
+    def borrow_target(self, user_id, kind, lenders):
+        """The library that receives the user's borrows of this kind from a library owned by lenders, or None.
+
+        Libraries that accept shares from one of the lenders come first, then any library that receives from
+        someone. Then the one the fewest users can open, then by name, as for shares.
+        """
+        options = [(senders is None or bool(senders & set(lenders)), count, library)
+                   for count, library, senders in self.receiving.get((user_id, kind), ())
+                   if senders is None or senders]
+        preferred = [option for option in options if option[0]] or options
+        return min(((count, library) for _, count, library in preferred),
+                   key=lambda option: (option[0], option[1].name.casefold(), option[1].id),
+                   default=(None, None))[1]
 
     @property
     def participants(self):
@@ -223,12 +261,13 @@ class Directory:
 
 
 DEFAULT_SETTING = {"mode": "auto", "receive": True}
+SETTING_KEYS = {"mode", "userId", "receive", "receiveFrom", "lend", "lendTo"}
 LIBRARY_MODES = ("auto", "user", "everyone", "none")
 
 
 def check_setting(value):
     """A library setting in canonical form, or None if it is malformed."""
-    if not isinstance(value, dict) or not set(value) <= {"mode", "userId", "receive", "receiveFrom"}:
+    if not isinstance(value, dict) or not set(value) <= SETTING_KEYS:
         return None
     mode, receive = value.get("mode"), value.get("receive", True)
     user_id = normalize_id(value["userId"]) if isinstance(value.get("userId"), str) else None
@@ -245,6 +284,20 @@ def check_setting(value):
         if None in ids:
             return None
         setting["receiveFrom"] = sorted(set(ids))
+    # Lending is off by default, so "lend" is stored only when true. State written before 2.3.0 stays canonical.
+    lend = value.get("lend", False)
+    if not isinstance(lend, bool):
+        return None
+    if lend:
+        setting["lend"] = True
+    if "lendTo" in value:
+        borrowers = value["lendTo"]
+        if not lend or not isinstance(borrowers, list) or not all(isinstance(item, str) for item in borrowers):
+            return None
+        ids = [normalize_id(item) for item in borrowers]
+        if None in ids:
+            return None
+        setting["lendTo"] = sorted(set(ids))
     return setting
 
 
@@ -311,7 +364,7 @@ def build_directory(users, folders, settings):
                                                   "Give each library its own folders"})
             entry_["usable"] = []
 
-    owned, visible, candidates, report = {}, {}, {}, []
+    owned, visible, candidates, report, infos, lent = {}, {}, {}, [], {}, []
     for entry_ in sorted(entries, key=lambda e: (e["name"].casefold(), e["id"])):
         library_id, kind = entry_["id"], entry_["kind"]
         holders = sorted((user_id for user_id, allowed in access.items() if allowed is None or library_id in allowed),
@@ -344,6 +397,10 @@ def build_directory(users, folders, settings):
         locations = tuple(entry_["usable"])
         library = Library(entry_["name"], kind, locations, library_id) if locations else None
         if library:
+            infos[library_id] = LibraryInfo(library, tuple(sorted(holders, key=lambda user_id: user_id not in everything)),
+                                            tuple(owners))
+            if setting.get("lend"):
+                lent.append((library, holders, setting.get("lendTo")))
             for user_id in owners:
                 owned.setdefault(user_id, []).append(library)
             for user_id in holders:
@@ -355,17 +412,30 @@ def build_directory(users, folders, settings):
                     candidates.setdefault((user_id, kind), []).append((len(regular), library, senders))
         report.append({
             "id": library_id, "name": entry_["name"], "kind": KIND_LABELS[kind], "locations": entry_["raw"],
-            "setting": setting,
+            "setting": {**setting, "lend": setting.get("lend", False)},
             "access": [{**person(user_id), "allLibraries": user_id in everything} for user_id in holders],
             "owners": [person(user_id) for user_id in owners] if library else [],
-            "receivesFor": [], "problems": problems,
+            "receivesFor": [], "lendsTo": [], "problems": problems,
         })
 
     enabled = sorted(access, key=lambda user_id: (names[user_id].casefold(), user_id))
     directory = Directory(names, enabled, {user_id: tuple(libraries) for user_id, libraries in owned.items()},
-                          {user_id: frozenset(roots) for user_id, roots in visible.items()}, candidates, report)
-    # For each recipient, the senders whose shares land in each library. "from" is None for every other user.
+                          {user_id: frozenset(roots) for user_id, roots in visible.items()}, candidates, report,
+                          infos)
+    # Borrowers: enabled users without access to all libraries, who cannot open the lending library, are allowed
+    # by its setting, and have a library to receive the borrow. Libraries nobody can open cannot be read.
     by_id = {entry_["id"]: entry_ for entry_ in report}
+    for library, holders, borrowers in lent:
+        info = infos[library.id]
+        for user_id in enabled:
+            if (user_id in everything or user_id in holders or not holders
+                    or (borrowers is not None and user_id not in borrowers)):
+                continue
+            target = directory.borrow_target(user_id, library.kind, info.owners)
+            if target:
+                directory.lending.setdefault(user_id, []).append(Loan(info, target))
+                by_id[library.id]["lendsTo"].append(person(user_id))
+    # For each recipient, the senders whose shares land in each library. "from" is None for every other user.
     for user_id, kind in sorted(candidates, key=lambda key: (names[key[0]].casefold(), key)):
         others = [sender for sender in enabled if sender != user_id]
         landing = {}
@@ -449,7 +519,8 @@ class ShareService:
                         or not isinstance(share["owner"], str) or not isinstance(share["recipient"], str)
                         or share["mode"] not in ("symlink", "hardlink")
                         or share["phase"] not in ("creating", "active", "removing")
-                        or not isinstance(share["snapshot"], dict)):
+                        or not isinstance(share["snapshot"], dict)
+                        or not isinstance(share.get("borrowed", False), bool)):
                     raise ValueError("invalid share")
             libraries = state.setdefault("libraries", {"revision": 0, "settings": {}})
             if (not isinstance(libraries.get("revision"), int) or not isinstance(libraries.get("settings"), dict)
@@ -565,7 +636,7 @@ class ShareService:
         return self.libraries_body(self.ready())
 
     def libraries_body(self, directory):
-        return {"revision": self.state["libraries"]["revision"],
+        return {"revision": self.state["libraries"]["revision"], "features": ["lend"],
                 "users": [{"id": user_id, "name": directory.name(user_id)} for user_id in directory.enabled],
                 "libraries": directory.report}
 
@@ -697,14 +768,16 @@ class ShareService:
         with self.lock:
             self.check_original(source)
             # An interrupted removal still shows as shared so the owner can retry Unshare.
-            shared = {s["recipient"] for s in self.state["shares"]
-                      if s["source"] == str(source) and s["phase"] in ("active", "removing")}
+            records = {s["recipient"]: s for s in self.state["shares"]
+                       if s["source"] == str(source) and s["phase"] in ("active", "removing")}
+            shared = set(records)
         # Users who can already open the item's library would only get a duplicate.
         candidates = [user_id for user_id in directory.receivers
                       if user_id != owner and directory.target(user_id, kind, owner)
                       and not directory.can_access(user_id, source.parent)]
         candidates += sorted(shared - set(candidates), key=lambda user_id: directory.name(user_id).casefold())
-        return [{"id": user_id, "name": directory.name(user_id), "shared": user_id in shared}
+        return [{"id": user_id, "name": directory.name(user_id), "shared": user_id in shared,
+                 "borrowed": bool(records.get(user_id, {}).get("borrowed"))}
                 for user_id in candidates]
 
     def change(self, user, item_id, recipient, share, directory, missing_ok=False):
@@ -778,6 +851,202 @@ class ShareService:
             # The top-level entry is shared as a whole, so it must belong to this item alone.
             self.check_dedicated_entry(user_id, token, item, kind, relative, source)
         return kind, source, path, normalize_id(item_id)
+
+    # --- Borrowing (docs/plugin-api.md, "Lending") ---------------------------------------------------
+
+    def plugin_member(self, user_header, directory):
+        """The user the plugin authenticated, for routes open to every enabled user."""
+        user_id = normalize_id(user_header)
+        if user_id is None:
+            raise ApiError(400, "invalid_request", "X-Jellyfin-User-Id must be a Jellyfin user ID")
+        if user_id not in directory.enabled:
+            raise ApiError(403, "not_lendable", "Your account cannot borrow")
+        return user_id
+
+    @staticmethod
+    def library_ref(info):
+        return {"id": info.library.id, "name": info.library.name} if info else None
+
+    def catalog_libraries(self, user_id, directory):
+        return {"libraries": [{"id": loan.info.library.id, "name": loan.info.library.name,
+                               "kind": KIND_LABELS[loan.info.library.kind],
+                               "owners": [{"id": owner, "name": directory.name(owner)} for owner in loan.info.owners]}
+                              for loan in directory.lending.get(user_id, ())]}
+
+    def lent_original(self, info, path):
+        """The top-level original entry of the library that holds path, or None if it cannot be lent.
+
+        Callers hold the lock. Shares the library received and entries reached through links are not originals.
+        """
+        root = next((root for root in info.library.locations if path != root and path.is_relative_to(root)), None)
+        if root is None or ".." in path.parts:
+            return None
+        source = entry(root, path.relative_to(root).parts[0])
+        try:
+            if source.is_symlink() or path.resolve() != path:
+                return None
+        except OSError:
+            return None
+        if any(share["target"] == str(source) for share in self.state["shares"]):
+            return None
+        return source
+
+    def catalog_items(self, user_id, library_id, search, start_index, limit, directory):
+        library_id = normalize_id(library_id)
+        loan = library_id and directory.loan(user_id, library_id)
+        if not loan:
+            raise ApiError(403, "not_lendable", "This library is not lent to you")
+        library = loan.info.library
+        params = {"userId": loan.info.holders[0], "ParentId": library.id, "Recursive": "true",
+                  "IncludeItemTypes": "Movie" if library.kind == "movies" else "Series",
+                  "Fields": "Path,ProductionYear", "SortBy": "SortName", "SortOrder": "Ascending",
+                  "StartIndex": start_index, "Limit": limit, "EnableImages": "false", "EnableUserData": "false"}
+        if search:
+            params["SearchTerm"] = search
+        data = self.response_object(self.jellyfin("GET", "/Items", self.api_key, params=params))
+        raw_items, total = data.get("Items"), data.get("TotalRecordCount")
+        if not isinstance(raw_items, list) or not isinstance(total, int):
+            raise ApiError(502, "jellyfin_unavailable", "Jellyfin returned an invalid response")
+        items = []
+        with self.lock:
+            received = {s["source"]: s for s in self.state["shares"]
+                        if s["recipient"] == user_id and s["phase"] in ("active", "removing")}
+            for raw in raw_items:
+                item_id = normalize_id(raw.get("Id")) if isinstance(raw, dict) else None
+                path, name = raw.get("Path") if item_id else None, raw.get("Name") if item_id else None
+                if not isinstance(path, str) or not isinstance(name, str):
+                    continue
+                source = self.lent_original(loan.info, Path(path))
+                if source is None:
+                    continue
+                year = raw.get("ProductionYear")
+                record = received.get(str(source))
+                items.append({"id": item_id, "name": name, "year": year if isinstance(year, int) else None,
+                              "kind": KIND_LABELS[library.kind], "received": record is not None,
+                              "borrowed": bool(record and record.get("borrowed"))})
+        start = data.get("StartIndex")
+        return {"startIndex": start if isinstance(start, int) else start_index, "total": total, "items": items}
+
+    def lent_item(self, item_id, infos):
+        """Find an item in one of the libraries, looked up as users who can open them.
+
+        Returns (info, holder, item, kind, source, path), or None. Episodes and seasons resolve to their series.
+        """
+        if not isinstance(item_id, str) or not ITEM_ID.fullmatch(item_id):
+            raise ApiError(400, "invalid_request", "Invalid Jellyfin item ID")
+        tried = set()
+        for info in infos:
+            holder = info.holders[0] if info.holders else None
+            if holder is None or holder in tried:
+                continue
+            tried.add(holder)
+            try:
+                item = self.item(holder, item_id, self.api_key)
+                if item.get("Type") in ("Season", "Episode") and item.get("SeriesId"):
+                    item_id = item["SeriesId"]
+                    item = self.item(holder, item_id, self.api_key)
+            except ApiError as exc:
+                if exc.code == "item_unavailable":
+                    continue
+                raise
+            kind = {"Movie": "movies", "Series": "tv"}.get(item.get("Type"))
+            if kind is None:
+                raise ApiError(400, "unsupported_item", "Only movies and TV series can be borrowed")
+            raw = item.get("Path")
+            path = Path(raw) if isinstance(raw, str) else None
+            for candidate in infos:
+                if path and candidate.library.kind == kind and any(
+                        path != root and path.is_relative_to(root) for root in candidate.library.locations):
+                    return candidate, holder, item, kind, path, normalize_id(item_id)
+        return None
+
+    def borrow_state(self, user_id, item_id, kind, source, directory):
+        """Callers hold the lock."""
+        record = next((s for s in self.state["shares"] if s["source"] == str(source) and s["recipient"] == user_id
+                       and s["phase"] in ("active", "removing")), None)
+        target = directory.library_at(Path(record["target"])) if record else None
+        return {"itemId": item_id, "kind": KIND_LABELS[kind], "received": record is not None,
+                "borrowed": bool(record and record.get("borrowed")), "library": self.library_ref(target)}
+
+    def borrow(self, user_id, item_id, directory):
+        loans = directory.lending.get(user_id, ())
+        found = self.lent_item(item_id, [loan.info for loan in loans])
+        if found is None:
+            raise ApiError(403, "not_lendable", "This item is not in a library lent to you")
+        info, holder, item, kind, path, item_id = found
+        loan = directory.loan(user_id, info.library.id)
+        try:
+            with self.lock:
+                source = self.lent_original(info, path)
+            if source is None:
+                raise ApiError(403, "not_lendable", "Only original entries can be borrowed")
+            root = next(root for root in info.library.locations if path.is_relative_to(root))
+            # Jellyfin lookups and folder checks do not touch share state, so they run outside the lock.
+            self.check_dedicated_entry(holder, self.api_key, item, kind, path.relative_to(root).parts, source)
+            with self.lock:
+                if self.lent_original(info, path) is None:
+                    raise ApiError(403, "not_lendable", "Only original entries can be borrowed")
+                for record in list(self.state["shares"]):
+                    if record["source"] == str(source) and record["recipient"] == user_id and record["phase"] != "active":
+                        self.recover_share(record)
+                if not any(s["source"] == str(source) and s["recipient"] == user_id for s in self.state["shares"]):
+                    self.create(user_id, user_id, kind, source, path, directory, loan.target, borrowed=True)
+                return self.borrow_state(user_id, item_id, kind, source, directory)
+        except OSError as exc:
+            raise filesystem_error(exc) from exc
+
+    def give_back(self, user_id, record):
+        """Remove a share the user received. Callers hold the lock."""
+        if record["phase"] == "creating":
+            self.recover_share(record)
+        if any(s is record for s in self.state["shares"]):
+            self.remove(record)
+        log.info("%s returned %s", record["recipient"], record["target"])
+
+    def return_borrow(self, user_id, item_id, directory):
+        with self.lock:
+            received = [s["source"] for s in self.state["shares"] if s["recipient"] == user_id]
+        infos = {loan.info.library.id: loan.info for loan in directory.lending.get(user_id, ())}
+        for source in received:
+            info = directory.library_at(Path(source))
+            if info:
+                infos.setdefault(info.library.id, info)
+        found = self.lent_item(item_id, list(infos.values()))
+        if found is None:
+            raise ApiError(404, "item_unavailable", "This item is not in a library you borrowed from")
+        info, _, _, kind, path, item_id = found
+        root = next(root for root in info.library.locations if path.is_relative_to(root))
+        source = entry(root, path.relative_to(root).parts[0])
+        try:
+            with self.lock:
+                for record in list(self.state["shares"]):
+                    if record["source"] == str(source) and record["recipient"] == user_id:
+                        self.give_back(user_id, record)
+                return self.borrow_state(user_id, item_id, kind, source, directory)
+        except OSError as exc:
+            raise filesystem_error(exc) from exc
+
+    def received(self, user_id, item_id, directory, give_back=False):
+        """A share or borrow the user received, found by the user's own copy of the item."""
+        item = self.item(user_id, item_id, self.api_key)
+        raw = item.get("Path")
+        path = Path(raw) if isinstance(raw, str) else None
+        try:
+            with self.lock:
+                record = path and next((s for s in self.state["shares"] if s["recipient"] == user_id
+                                        and s["phase"] in ("active", "removing", "creating")
+                                        and (path == Path(s["target"]) or path.is_relative_to(s["target"]))), None)
+                if not record:
+                    raise ApiError(404, "not_received", "This item is not a share or borrow you received")
+                borrowed = bool(record.get("borrowed"))
+                body = {"itemId": normalize_id(item_id), "kind": KIND_LABELS[record["kind"]], "borrowed": borrowed,
+                        "from": None if borrowed else {"id": record["owner"], "name": directory.name(record["owner"])},
+                        "library": self.library_ref(directory.library_at(Path(record["source"])))}
+                if give_back:
+                    self.give_back(user_id, record)
+                return body
+        except OSError as exc:
+            raise filesystem_error(exc) from exc
 
     def check_original(self, source):
         """Reject entries that are themselves shares received from another user. Callers hold the lock."""
@@ -875,10 +1144,11 @@ class ShareService:
                           share["phase"], share["source"], share["recipient"], detail)
         self.clean_missing()
 
-    def create(self, owner, recipient, kind, source, original, directory):
+    def create(self, owner, recipient, kind, source, original, directory, target_library=None, borrowed=False):
         if directory.can_access(recipient, source.parent):
             raise ApiError(400, "invalid_recipient", f"{directory.name(recipient)} can already open this item")
-        target_library = directory.target(recipient, kind, owner)
+        if target_library is None:
+            target_library = directory.target(recipient, kind, owner)
         if target_library is None:
             raise ApiError(400, "no_target_library",
                            f"{directory.name(recipient)} has no {KIND_LABELS[kind]} library that receives "
@@ -909,7 +1179,8 @@ class ShareService:
             mode = "hardlink"
         share = dict(owner=owner, recipient=recipient, kind=kind, name=source.name,
                      source=str(source), original=str(original), target=str(target), mode=mode,
-                     phase="creating", snapshot={}, stage=".jellyfin-share-" + uuid4().hex)
+                     phase="creating", snapshot={}, stage=".jellyfin-share-" + uuid4().hex,
+                     **({"borrowed": True} if borrowed else {}))
         stage = self.stage_path(share)
         # Jellyfin skips library folders that were empty at its last scan and then ignores path updates
         # inside them, so the first share into an empty folder also requests a library scan.
@@ -1193,6 +1464,8 @@ class LibrarySetting(BaseModel):
     userId: str | None = None
     receive: bool = True
     receiveFrom: list[str] | None = None
+    lend: bool = False
+    lendTo: list[str] | None = None
 
 
 class LibrarySettings(BaseModel):
@@ -1288,6 +1561,57 @@ def library_settings(body):
                                                    "Jellyfin IDs, and userId is required exactly when mode is user")
         settings[library_id] = setting
     return settings
+
+
+def member_context(authorization, user_header):
+    service = app.state.service
+    service.check_plugin_token(authorization)
+    directory = service.ready()
+    return service, directory, service.plugin_member(user_header, directory)
+
+
+@app.get(PLUGIN_PREFIX + "/catalog")
+def plugin_catalog(authorization: str | None = Header(default=None),
+                   x_jellyfin_user_id: str | None = Header(default=None)):
+    service, directory, user_id = member_context(authorization, x_jellyfin_user_id)
+    return service.catalog_libraries(user_id, directory)
+
+
+@app.get(PLUGIN_PREFIX + "/catalog/{library_id}")
+def plugin_catalog_items(library_id: str, search: str = Query(default="", max_length=200),
+                         startIndex: int = Query(default=0, ge=0), limit: int = Query(default=50, ge=1, le=100),
+                         authorization: str | None = Header(default=None),
+                         x_jellyfin_user_id: str | None = Header(default=None)):
+    service, directory, user_id = member_context(authorization, x_jellyfin_user_id)
+    return service.catalog_items(user_id, library_id, search.strip(), startIndex, limit, directory)
+
+
+@app.put(PLUGIN_PREFIX + "/borrows/{item_id}")
+def plugin_borrow(item_id: str, authorization: str | None = Header(default=None),
+                  x_jellyfin_user_id: str | None = Header(default=None)):
+    service, directory, user_id = member_context(authorization, x_jellyfin_user_id)
+    return service.borrow(user_id, item_id, directory)
+
+
+@app.delete(PLUGIN_PREFIX + "/borrows/{item_id}")
+def plugin_return(item_id: str, authorization: str | None = Header(default=None),
+                  x_jellyfin_user_id: str | None = Header(default=None)):
+    service, directory, user_id = member_context(authorization, x_jellyfin_user_id)
+    return service.return_borrow(user_id, item_id, directory)
+
+
+@app.get(PLUGIN_PREFIX + "/received/{item_id}")
+def plugin_received(item_id: str, authorization: str | None = Header(default=None),
+                    x_jellyfin_user_id: str | None = Header(default=None)):
+    service, directory, user_id = member_context(authorization, x_jellyfin_user_id)
+    return service.received(user_id, item_id, directory)
+
+
+@app.delete(PLUGIN_PREFIX + "/received/{item_id}")
+def plugin_give_back(item_id: str, authorization: str | None = Header(default=None),
+                     x_jellyfin_user_id: str | None = Header(default=None)):
+    service, directory, user_id = member_context(authorization, x_jellyfin_user_id)
+    return service.received(user_id, item_id, directory, give_back=True)
 
 
 @app.get(PLUGIN_PREFIX + "/items/{item_id}")

@@ -24,6 +24,7 @@ class FakeJellyfin:
         # Library root that parents movies stored in their own folders.
         self.items = {"f" * 32: {"Type": "CollectionFolder", "Path": "/config/root/default/Movies"}}
         self.requests = []
+        self.listed = []
         self.hidden = set()  # (user ID, item ID) pairs the user cannot see
         self.refreshed = []
         self.update_status = 204
@@ -36,6 +37,30 @@ class FakeJellyfin:
         for user_id in user_ids:
             self.users[user_id]["Policy"]["EnabledFolders"].append(folder_id)
         return folder_id
+
+    def list_items(self, params):
+        """GET /Items with the API key, as the user in userId: a page of one library's movies or series."""
+        user_id = params.get("userId")
+        if user_id not in self.users:
+            return httpx.Response(401)
+        policy = self.users[user_id]["Policy"]
+        folder = next((f for f in self.folders if f["ItemId"] == params.get("ParentId")), None)
+        if folder is None or not (policy.get("EnableAllFolders") or folder["ItemId"] in policy["EnabledFolders"]):
+            return httpx.Response(404)
+        types = params.get("IncludeItemTypes", "").split(",")
+        search = params.get("SearchTerm", "").casefold()
+        found = []
+        for item_id, item in self.items.items():
+            path = item.get("Path", "")
+            name = item.get("Name", path.rsplit("/", 1)[-1].rsplit(".", 1)[0])
+            if (item.get("Type") in types and search in name.casefold()
+                    and any(path.startswith(location + "/") for location in folder["Locations"])):
+                found.append({"Id": item_id, "Name": name, **item})
+        found.sort(key=lambda item: item["Name"].casefold())
+        start, limit = int(params.get("StartIndex", 0)), int(params.get("Limit", 100))
+        self.listed.append(dict(params))
+        return httpx.Response(200, json={"Items": found[start:start + limit], "TotalRecordCount": len(found),
+                                         "StartIndex": start})
 
     def handler(self, request):
         self.requests.append(request)
@@ -54,6 +79,8 @@ class FakeJellyfin:
                 return httpx.Response(401)
             user_id = self.sessions[token]
             return httpx.Response(200, json={"Id": user_id, "Name": self.users[user_id]["Name"]})
+        if path == "/Items":
+            return self.list_items(request.url.params)
         if path.startswith("/Items/") and path.endswith("/Refresh"):
             self.refreshed.append(path.split("/")[2])
             return httpx.Response(204)
