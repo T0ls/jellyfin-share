@@ -338,3 +338,61 @@ def test_an_item_is_never_linked_twice_for_the_same_user(lent, client, media, tm
     write(extra / "Other.mkv", "changed")
     error(call(client, "PUT", f"/items/{OTHER}/shares/{BOB}", user=ALICE), 409, "conflict")
     assert len(service.state["shares"]) == 1
+
+
+CAROL = "d" * 32
+FAMILY = f"{10:032x}"
+
+
+@pytest.fixture
+def family(lent, tmp_path):
+    """Bob and Carol both open Family Movies. Bob's own movies library does not receive."""
+    service, roots = lent
+    fake = service.fake
+    fake.users[CAROL] = {"Name": "Carol", "Policy": {"EnabledFolders": []}}
+    folder = tmp_path / "media" / "family" / "movies"
+    folder.mkdir(parents=True)
+    fake.add_library("Family Movies", "movies", [folder], [BOB, CAROL], 10)
+    service.refresh()
+    return service, folder
+
+
+def lend_to(client, borrowers, **bob_movies):
+    setting = {"mode": "auto", "lend": True, **({"lendTo": borrowers} if borrowers is not None else {})}
+    return save(client, {ALICE_MOVIES: setting, BOB_MOVIES: {"mode": "auto", **bob_movies}})
+
+
+def test_borrows_never_reach_users_the_library_is_not_lent_to(family, client):
+    service, folder = family
+    # Lent to Bob only, and Carol also opens his only receiving library: Bob cannot borrow.
+    body = lend_to(client, [BOB], receive=False)
+    assert library(body, ALICE_MOVIES)["lendsTo"] == []
+    assert ok(call(client, "GET", "/catalog")) == {"libraries": []}
+    error(call(client, "PUT", f"/borrows/{FILM}"), 403, "not_lendable")
+    # Lent to both of them, or to everyone: the shared library is fine.
+    for borrowers in ([BOB, CAROL], None):
+        body = lend_to(client, borrowers, receive=False)
+        assert library(body, ALICE_MOVIES)["lendsTo"] == [{"id": BOB, "name": "Bob"}, {"id": CAROL, "name": "Carol"}]
+    assert ok(call(client, "PUT", f"/borrows/{FILM}"))["library"] == {"id": FAMILY, "name": "Family Movies"}
+    assert (folder / "Film").exists()
+
+
+def test_users_who_can_open_the_lending_library_may_see_borrows(family, client):
+    service, folder = family
+    # Alice can open her own library, so a library Bob shares with her is fine. Carol is not involved.
+    service.fake.users[ALICE]["Policy"]["EnabledFolders"].append(BOB_MOVIES)
+    service.refresh()
+    body = lend_to(client, [BOB])
+    assert library(body, ALICE_MOVIES)["lendsTo"] == [{"id": BOB, "name": "Bob"}]
+    assert ok(call(client, "PUT", f"/borrows/{FILM}"))["library"] == {"id": BOB_MOVIES, "name": "Bob Movies"}
+
+
+def test_a_private_library_wins_over_a_preferred_shared_one(family, client):
+    service, folder = family
+    # Family Movies accepts shares from Alice and Bob Movies does not, but only Bob Movies keeps the borrow
+    # away from Carol.
+    save(client, {ALICE_MOVIES: {"mode": "auto", "lend": True, "lendTo": [BOB]},
+                  BOB_MOVIES: {"mode": "auto", "receiveFrom": [CAROL]},
+                  FAMILY: {"mode": "none", "receiveFrom": [ALICE]}})
+    assert ok(call(client, "PUT", f"/borrows/{FILM}"))["library"] == {"id": BOB_MOVIES, "name": "Bob Movies"}
+    assert not (folder / "Film").exists()

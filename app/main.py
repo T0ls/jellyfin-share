@@ -189,6 +189,7 @@ class Directory:
         self.report = report        # libraries as GET /plugin/v1/libraries lists them
         self.libraries = libraries or {}  # library id -> LibraryInfo, usable libraries only
         self.lending = lending or {}      # user id -> [Loan], libraries the user may borrow from, by name
+        self.regular = {}                 # library id -> users who can open it, without all-libraries users
 
     def loan(self, user_id, library_id):
         return next((loan for loan in self.lending.get(user_id, ()) if loan.info.library.id == library_id), None)
@@ -200,15 +201,18 @@ class Directory:
                 return info
         return None
 
-    def borrow_target(self, user_id, kind, lenders):
+    def borrow_target(self, user_id, kind, lenders, audience=None):
         """The library that receives the user's borrows of this kind from a library owned by lenders, or None.
 
-        Libraries that accept shares from one of the lenders come first, then any library that receives from
-        someone. Then the one the fewest users can open, then by name, as for shares.
+        With an audience (a set of user IDs), only libraries whose users, other than those with access to all
+        libraries, all belong to it: a borrow must not reach users the library is not lent to. Libraries that
+        accept shares from one of the lenders come first, then any library that receives from someone. Then the
+        one the fewest users can open, then by name, as for shares.
         """
         options = [(senders is None or bool(senders & set(lenders)), count, library)
                    for count, library, senders in self.receiving.get((user_id, kind), ())
-                   if senders is None or senders]
+                   if (senders is None or senders)
+                   and (audience is None or self.regular.get(library.id, frozenset()) <= audience)]
         preferred = [option for option in options if option[0]] or options
         return min(((count, library) for _, count, library in preferred),
                    key=lambda option: (option[0], option[1].name.casefold(), option[1].id),
@@ -364,7 +368,7 @@ def build_directory(users, folders, settings):
                                                   "Give each library its own folders"})
             entry_["usable"] = []
 
-    owned, visible, candidates, report, infos, lent = {}, {}, {}, [], {}, []
+    owned, visible, candidates, report, infos, lent, regulars = {}, {}, {}, [], {}, [], {}
     for entry_ in sorted(entries, key=lambda e: (e["name"].casefold(), e["id"])):
         library_id, kind = entry_["id"], entry_["kind"]
         holders = sorted((user_id for user_id, allowed in access.items() if allowed is None or library_id in allowed),
@@ -397,6 +401,7 @@ def build_directory(users, folders, settings):
         locations = tuple(entry_["usable"])
         library = Library(entry_["name"], kind, locations, library_id) if locations else None
         if library:
+            regulars[library_id] = frozenset(regular)
             infos[library_id] = LibraryInfo(library, tuple(sorted(holders, key=lambda user_id: user_id not in everything)),
                                             tuple(owners))
             if setting.get("lend"):
@@ -422,16 +427,19 @@ def build_directory(users, folders, settings):
     directory = Directory(names, enabled, {user_id: tuple(libraries) for user_id, libraries in owned.items()},
                           {user_id: frozenset(roots) for user_id, roots in visible.items()}, candidates, report,
                           infos)
+    directory.regular = regulars
     # Borrowers: enabled users without access to all libraries, who cannot open the lending library, are allowed
-    # by its setting, and have a library to receive the borrow. Libraries nobody can open cannot be read.
+    # by its setting, and have a library to receive the borrow that only users who may see the item can open:
+    # those allowed to borrow and those who can open the lending library. Libraries nobody can open cannot be read.
     by_id = {entry_["id"]: entry_ for entry_ in report}
     for library, holders, borrowers in lent:
         info = infos[library.id]
+        audience = None if borrowers is None else frozenset(borrowers) | frozenset(holders)
         for user_id in enabled:
             if (user_id in everything or user_id in holders or not holders
                     or (borrowers is not None and user_id not in borrowers)):
                 continue
-            target = directory.borrow_target(user_id, library.kind, info.owners)
+            target = directory.borrow_target(user_id, library.kind, info.owners, audience)
             if target:
                 directory.lending.setdefault(user_id, []).append(Loan(info, target))
                 by_id[library.id]["lendsTo"].append(person(user_id))

@@ -55,9 +55,11 @@ The recipients of an item are the enabled users with a library that receives fro
 
 ### Lending (since 2.3.0)
 
-Lending is separate from owning and receiving, and off by default. A library with `lend: true` lends to every enabled user, or, when `lendTo` lists user IDs, only to those users. A user may **borrow** from it when they are enabled, cannot open the library, do not have access to all libraries, and have a receiving library of the same kind. Borrowing creates the same link as a share, recorded with the borrower as both sender and recipient.
+Lending is separate from owning and receiving, and off by default. A library with `lend: true` lends to every enabled user, or, when `lendTo` lists user IDs, only to those users. A user may **borrow** from it when they are enabled, cannot open the library, do not have access to all libraries, and have a receiving library of the same kind that the borrow may go into. Borrowing creates the same link as a share, recorded with the borrower as both sender and recipient.
 
-A borrow goes into one receiving library of the borrower's of the same kind: the libraries whose `receiveFrom` accepts one of the lending library's owners come first (so per-sender routing still applies), then any library with `receive: true` and a `receiveFrom` that is not empty. Among them, the one the fewest users can open, then the first by name. `receiveFrom` does not block a borrow: the borrower asked for it.
+A borrow may go into a receiving library of the borrower's of the same kind only if everyone who can open it, other than users with access to all libraries, may see the item: users the library lends to, and users who can open the lending library (since 2.3.2). So when a library lends to chosen users, a borrow never reaches anyone else through a library the borrower shares with them. When it lends to every user, any receiving library qualifies.
+
+Among those libraries, the borrow goes into one: the libraries whose `receiveFrom` accepts one of the lending library's owners come first (so per-sender routing still applies), then any library with `receive: true` and a `receiveFrom` that is not empty. Among them, the one the fewest users can open, then the first by name. `receiveFrom` does not block a borrow: the borrower asked for it.
 
 Owners of the lending library see the borrower in the item's recipients, with `borrowed: true`, and can remove the borrow with the usual unshare. The borrower can return it, and can also remove shares they received (see [Received items](#get-pluginv1receiveditemid)). Only original entries are lent: shares that the lending library itself received are not listed and cannot be borrowed.
 
@@ -121,7 +123,7 @@ The movie and series libraries, their settings, and what the sidecar derives fro
 - `access`: the enabled users who can open the library, sorted by name. Offer these for `mode: user`.
 - `owners`: who can share from the library now.
 - `receivesFor`: the users whose shares of this kind land here. `from` is `null` when every other enabled user's shares land here, or the list of senders whose shares do: senders the library does not accept, or that another library of the recipient takes first, are left out.
-- `lendsTo`: the users who can borrow from this library now (see [Lending](#lending-since-230)), sorted by name. Users listed in `lendTo` but missing here cannot open a receiving library of this kind, can already open this library, or have access to all libraries.
+- `lendsTo`: the users who can borrow from this library now (see [Lending](#lending-since-230)), sorted by name. Users listed in `lendTo` but missing here have no receiving library of this kind that the borrow may go into (one that only users who may see the item can open), can already open this library, or have access to all libraries.
 - `problems`: why the library cannot be used as configured, each `{"code", "message"}`. Codes: `no_single_user` (`auto` with zero or several users), `owner_unavailable` (the `user` is deleted or disabled), `owner_without_access`, `folder_unavailable` (a folder is not mounted in the sidecar at the same path), `folders_overlap` (a folder contains or is inside another library's folder). A library with `folder_unavailable` on all folders or with `folders_overlap` is not used at all.
 
 Libraries are listed by name. A setting for a library that no longer exists is kept but not listed.
