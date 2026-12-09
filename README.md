@@ -259,7 +259,7 @@ Sharing is managed from Jellyfin Web in a browser. Recipients can watch shared i
 
 ## Upgrading from 2.x
 
-Version 3 uses plugin API v2: update the plugin to 0.8.0.0 or later together with jellyfin-share.
+Version 3 uses plugin API v2: update the plugin to 0.8.0.0 or later together with jellyfin-share. Plugin 0.8.0.0 does not work with jellyfin-share 2.x (its connection test asks you to update jellyfin-share, and sharing is hidden), so stay on plugin 0.7.0.0 until you update both.
 
 - **Automatic** ownership is gone. On its first start, jellyfin-share converts the settings and logs each conversion: a library that one user could access is owned by that user, **A user** and **Nobody** keep their owner, and **Everyone with access** makes everyone who could access the library an owner. Libraries that several users accessed automatically are not configured: choose their owners.
 - Shares and borrows now go only into libraries their recipients own. A user who only views someone else's library can no longer receive: make them an owner of a library of their own.

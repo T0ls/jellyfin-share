@@ -44,4 +44,4 @@ someone's library could stop the owner from borrowing.
   (152, including a fake-DOM smoke test of the client).
 - Plugin 0.8.0.0 (its session): v2 paths, settings page with owner checkboxes, unconfigured state and suggestion,
   eligibility lists with reasons. Full e2e green against this sidecar, including suspension and restore, in both
-  themes. Tagged after the sidecar.
+  themes. Released as v0.8.0.0 (plugin commit 17c8961) after a rerun against sidecar v3.0.0.
