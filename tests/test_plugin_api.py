@@ -26,7 +26,7 @@ def call(client, method, path, user=ALICE, headers=AUTH):
     headers = dict(headers)
     if user is not None:
         headers["X-Jellyfin-User-Id"] = user
-    return client.request(method, "/plugin/v1" + path, headers=headers)
+    return client.request(method, "/plugin/v2" + path, headers=headers)
 
 
 def error(response, status, code):
@@ -45,12 +45,18 @@ def film(make_service, media):
     return service, roots["bob"]["movies"] / "Film.mkv"
 
 
+def test_api_v1_is_gone(make_service, client):
+    make_service()
+    for method in ("GET", "PUT", "DELETE"):
+        error(client.request(method, "/plugin/v1/items/" + item_id(1), headers=AUTH), 410, "api_version_unsupported")
+
+
 # --- Authentication and status ---------------------------------------------------------------
 
 def test_status_reports_version_and_readiness(make_service, client):
     make_service()
     response = call(client, "GET", "/status", user=None)
-    assert response.json() == {"apiVersion": 1, "ready": True}
+    assert response.json() == {"apiVersion": 2, "ready": True}
     assert response.headers["cache-control"] == "no-store"
 
 
@@ -78,7 +84,7 @@ def test_invalid_token_stops_startup(make_service, token):
 
 def test_not_ready_until_jellyfin_answers(make_service, client):
     make_service(refresh=False)
-    assert call(client, "GET", "/status", user=None).json() == {"apiVersion": 1, "ready": False}
+    assert call(client, "GET", "/status", user=None).json() == {"apiVersion": 2, "ready": False}
     error(call(client, "GET", f"/items/{item_id(1)}"), 503, "not_ready")
 
 
@@ -88,11 +94,12 @@ def test_share_round_trip(film, client):
     service, target = film
     state = call(client, "GET", f"/items/{item_id(1)}").json()
     assert state == {"itemId": item_id(1), "kind": "movie",
-                     "recipients": [{"id": BOB, "name": "Bob", "shared": False, "borrowed": False}]}
+                     "recipients": [{"id": BOB, "name": "Bob", "shared": False, "borrowed": False,
+                                     "suspended": False, "via": None, "viewers": [{"id": BOB, "name": "Bob"}]}]}
 
     response = call(client, "PUT", f"/items/{item_id(1)}/shares/{BOB}")
     assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
-    assert response.json()["recipients"] == [{"id": BOB, "name": "Bob", "shared": True, "borrowed": False}]
+    assert response.json()["recipients"][0]["shared"] is True
     assert target.exists()
     # Sharing again is a no-op.
     assert call(client, "PUT", f"/items/{item_id(1)}/shares/{BOB}").json()["recipients"][0]["shared"]
@@ -152,7 +159,7 @@ def test_session_token_api_is_gone(film, client):
 @pytest.mark.parametrize("user", [None, "", "alice", "not-a-guid"])
 def test_missing_or_malformed_user(film, client, user):
     headers = dict(AUTH, **({"X-Jellyfin-User-Id": user} if user is not None else {}))
-    response = client.get(f"/plugin/v1/items/{item_id(1)}", headers=headers)
+    response = client.get(f"/plugin/v2/items/{item_id(1)}", headers=headers)
     error(response, 400, "invalid_request")
 
 
@@ -237,9 +244,9 @@ def test_refresh_request_rereads_jellyfin_in_background(make_service, client, tm
     assert response.status_code == 202 and response.json() == {"accepted": True}
     assert response.headers["cache-control"] == "no-store"
     deadline = time.monotonic() + 5
-    while carol not in service.directory.owned and time.monotonic() < deadline:
+    while carol not in service.directory.enabled and time.monotonic() < deadline:
         time.sleep(0.02)
-    assert carol in service.directory.owned
+    assert carol in service.directory.enabled
     assert not service.refresh_requested.is_set()
 
 

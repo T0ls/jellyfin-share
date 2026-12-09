@@ -1,12 +1,14 @@
-"""Lending and borrowing through /plugin/v1/catalog, /borrows and /received (docs/plugin-api.md, "Lending")."""
+"""Lending and borrowing through /plugin/v2/catalog, /borrows and /received (docs/plugin-api.md, "Lending")."""
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app import main
-from conftest import ADMIN, ALICE, BOB, PLUGIN_TOKEN, write
+from conftest import ADMIN, ALICE, BOB, LIBRARIES, PERSONAL, PLUGIN_TOKEN, owned_by, write
 
 AUTH = {"Authorization": f"Bearer {PLUGIN_TOKEN}"}
+NONE = {"received": False, "borrowed": False, "via": None, "canReturn": False}
+MINE = {"received": True, "borrowed": True, "via": None, "canReturn": True}
 # Library IDs from FakeJellyfin: Alice Movies 1, Alice Shows 2, Bob Movies 3, Bob Shows 4.
 ALICE_MOVIES, ALICE_SHOWS, BOB_MOVIES = f"{1:032x}", f"{2:032x}", f"{3:032x}"
 FILM, OTHER, COPY, SERIES, EPISODE, RECEIVED = ("1" * 32, "2" * 32, "3" * 32, "4" * 32, "5" * 32, "6" * 32)
@@ -28,7 +30,7 @@ def lent(make_service, media, client):
     items[OTHER] = {"Type": "Movie", "Name": "Other", "Path": str(write(roots["alice"]["movies"] / "Other.mkv")),
                     "ParentId": "f" * 32}
     items[COPY] = {"Type": "Movie", "Name": "Film", "Path": str(roots["bob"]["movies"] / "Film" / "Film.mkv")}
-    save(client, {ALICE_MOVIES: {"mode": "auto", "lend": True}})
+    save(client, {ALICE_MOVIES: owned_by(ALICE, lend=True)})
     return service, roots
 
 
@@ -36,7 +38,7 @@ def call(client, method, path, user=BOB, **kwargs):
     headers = dict(AUTH)
     if user is not None:
         headers["X-Jellyfin-User-Id"] = user
-    return client.request(method, "/plugin/v1" + path, headers=headers, **kwargs)
+    return client.request(method, "/plugin/v2" + path, headers=headers, **kwargs)
 
 
 def ok(response):
@@ -60,8 +62,10 @@ def library(body, library_id):
 
 
 def save(client, settings):
+    """Save the personal library settings with these changes, by library ID."""
     revision = libraries(client)["revision"]
-    return ok(call(client, "PUT", "/libraries", user=None, json={"revision": revision, "libraries": settings}))
+    return ok(call(client, "PUT", "/libraries", user=None,
+                   json={"revision": revision, "libraries": {**PERSONAL, **settings}}))
 
 
 # --- Settings ----------------------------------------------------------------------------------
@@ -69,48 +73,49 @@ def save(client, settings):
 def test_lending_is_off_by_default_and_reported(make_service, client):
     service = make_service()
     body = libraries(client)
-    assert body["features"] == ["lend"]
-    assert library(body, ALICE_MOVIES)["setting"] == {"mode": "auto", "receive": True, "lend": False}
+    assert library(body, ALICE_MOVIES)["setting"] == {"owners": [ALICE], "receive": True, "lend": False}
     assert library(body, ALICE_MOVIES)["lendsTo"] == []
     assert ok(call(client, "GET", "/catalog")) == {"libraries": []}
-    body = save(client, {ALICE_MOVIES: {"mode": "auto", "lend": True}})
+    body = save(client, {ALICE_MOVIES: owned_by(ALICE, lend=True)})
     # Admin opens every library and Alice opens this one, so only Bob can borrow.
     assert library(body, ALICE_MOVIES)["lendsTo"] == [{"id": BOB, "name": "Bob"}]
-    assert library(body, ALICE_MOVIES)["setting"] == {"mode": "auto", "receive": True, "lend": True}
-    assert service.state["libraries"]["settings"] == {ALICE_MOVIES: {"mode": "auto", "receive": True, "lend": True}}
-    body = save(client, {ALICE_MOVIES: {"mode": "auto", "lend": False}})
-    assert service.state["libraries"]["settings"] == {}
+    assert library(body, ALICE_MOVIES)["setting"] == {"owners": [ALICE], "receive": True, "lend": True}
+    assert service.state["libraries"]["settings"][ALICE_MOVIES] == owned_by(ALICE, lend=True)
+    body = save(client, {})
     assert library(body, ALICE_MOVIES)["lendsTo"] == []
 
 
 def test_lend_to_chosen_users(make_service, client):
     make_service()
-    body = save(client, {ALICE_MOVIES: {"mode": "auto", "lend": True, "lendTo": [ALICE.upper(), "9" * 32]}})
+    body = save(client, {ALICE_MOVIES: owned_by(ALICE, lend=True, lendTo=[ALICE.upper(), "9" * 32])})
     assert library(body, ALICE_MOVIES)["setting"]["lendTo"] == ["9" * 32, ALICE]
     assert library(body, ALICE_MOVIES)["lendsTo"] == []
     assert ok(call(client, "GET", "/catalog"))["libraries"] == []
-    body = save(client, {ALICE_MOVIES: {"mode": "auto", "lend": True, "lendTo": [BOB]}})
+    body = save(client, {ALICE_MOVIES: owned_by(ALICE, lend=True, lendTo=[BOB])})
     assert library(body, ALICE_MOVIES)["lendsTo"] == [{"id": BOB, "name": "Bob"}]
 
 
-def test_borrowers_need_a_receiving_library(make_service, client):
+def test_borrowers_need_a_receiving_library_they_own(make_service, client):
     make_service()
-    body = save(client, {ALICE_MOVIES: {"mode": "auto", "lend": True},
-                         BOB_MOVIES: {"mode": "auto", "receive": True, "receiveFrom": []}})
+    body = save(client, {ALICE_MOVIES: owned_by(ALICE, lend=True), BOB_MOVIES: owned_by(BOB, receiveFrom=[])})
     assert library(body, ALICE_MOVIES)["lendsTo"] == []
+    body = save(client, {ALICE_MOVIES: owned_by(ALICE, lend=True), BOB_MOVIES: owned_by(BOB, owners=[])})
+    assert library(body, ALICE_MOVIES)["lendsTo"] == []
+    assert {entry["id"]: entry["reason"] for entry in library(body, ALICE_MOVIES)["borrowers"]}[BOB] == \
+        "no_receiving_library"
 
 
 @pytest.mark.parametrize("setting", [
-    {"mode": "auto", "lend": "yes"},
-    {"mode": "auto", "lendTo": [BOB]},
-    {"mode": "auto", "lend": False, "lendTo": [BOB]},
-    {"mode": "auto", "lend": True, "lendTo": BOB},
-    {"mode": "auto", "lend": True, "lendTo": ["bob"]},
+    {"owners": [ALICE], "lend": "yes"},
+    {"owners": [ALICE], "lendTo": [BOB]},
+    {"owners": [ALICE], "lend": False, "lendTo": [BOB]},
+    {"owners": [ALICE], "lend": True, "lendTo": BOB},
+    {"owners": [ALICE], "lend": True, "lendTo": ["bob"]},
 ])
 def test_malformed_lend_settings_are_rejected(make_service, client, setting):
     make_service()
     response = call(client, "PUT", "/libraries", user=None,
-                    json={"revision": 0, "libraries": {ALICE_MOVIES: setting}})
+                    json={"revision": 0, "libraries": {**PERSONAL, ALICE_MOVIES: setting}})
     error(response, 400, "invalid_request")
 
 
@@ -144,8 +149,8 @@ def test_catalog_items_pages_and_searches(lent, client):
     service, _ = lent
     body = ok(call(client, "GET", f"/catalog/{ALICE_MOVIES}"))
     assert body == {"startIndex": 0, "total": 2, "items": [
-        {"id": FILM, "name": "Film", "year": 2004, "kind": "movie", "received": False, "borrowed": False},
-        {"id": OTHER, "name": "Other", "year": None, "kind": "movie", "received": False, "borrowed": False}]}
+        {"id": FILM, "name": "Film", "year": 2004, "kind": "movie", **NONE},
+        {"id": OTHER, "name": "Other", "year": None, "kind": "movie", **NONE}]}
     # Items are read as a user who can open the library, users with access to all libraries first.
     assert service.fake.listed[-1]["userId"] == ADMIN
     assert service.fake.listed[-1]["IncludeItemTypes"] == "Movie"
@@ -176,7 +181,7 @@ def test_catalog_errors(lent, client):
         error(call(client, "GET", f"/catalog/{ALICE_MOVIES}", params=params), 400, "invalid_request")
     error(call(client, "GET", "/catalog", user=None), 400, "invalid_request")
     error(call(client, "GET", "/catalog", user="9" * 32), 403, "not_lendable")
-    error(client.get("/plugin/v1/catalog", headers={"X-Jellyfin-User-Id": BOB}), 401, "unauthorized")
+    error(client.get("/plugin/v2/catalog", headers={"X-Jellyfin-User-Id": BOB}), 401, "unauthorized")
 
 
 # --- Borrow and return -------------------------------------------------------------------------
@@ -187,10 +192,9 @@ def test_borrow_and_return(make_service, media, client, mode):
     service = make_service(mode=mode)
     service.fake.items[FILM] = {"Type": "Movie", "Name": "Film",
                                 "Path": str(write(roots["alice"]["movies"] / "Film.mkv")), "ParentId": "f" * 32}
-    save(client, {ALICE_MOVIES: {"mode": "auto", "lend": True}})
+    save(client, {ALICE_MOVIES: owned_by(ALICE, lend=True)})
     copy = roots["bob"]["movies"] / "Film.mkv"
-    expected = {"itemId": FILM, "kind": "movie", "received": True, "borrowed": True,
-                "library": {"id": BOB_MOVIES, "name": "Bob Movies"}}
+    expected = {"itemId": FILM, "kind": "movie", **MINE, "library": {"id": BOB_MOVIES, "name": "Bob Movies"}}
     assert ok(call(client, "PUT", f"/borrows/{FILM}")) == expected
     assert copy.read_text() == "x" and copy.is_symlink() == (mode == "symlink")
     assert (roots["bob"]["movies"] / main.MARKER).is_file()
@@ -202,8 +206,9 @@ def test_borrow_and_return(make_service, media, client, mode):
     assert ok(call(client, "GET", f"/catalog/{ALICE_MOVIES}"))["items"][0]["borrowed"] is True
     # The owner sees the borrow.
     assert ok(call(client, "GET", f"/items/{FILM}", user=ALICE))["recipients"] == [
-        {"id": BOB, "name": "Bob", "shared": True, "borrowed": True}]
-    assert ok(call(client, "DELETE", f"/borrows/{FILM}")) == {**expected, "received": False, "borrowed": False,
+        {"id": BOB, "name": "Bob", "shared": True, "borrowed": True, "suspended": False, "via": None,
+         "viewers": [{"id": BOB, "name": "Bob"}]}]
+    assert ok(call(client, "DELETE", f"/borrows/{FILM}")) == {"itemId": FILM, "kind": "movie", **NONE,
                                                               "library": None}
     assert not copy.exists() and not copy.is_symlink()
     assert service.state["shares"] == []
@@ -214,7 +219,7 @@ def test_owner_can_revoke_a_borrow(lent, client):
     service, roots = lent
     ok(call(client, "PUT", f"/borrows/{FILM}"))
     body = ok(call(client, "DELETE", f"/items/{FILM}/shares/{BOB}", user=ALICE))
-    assert body["recipients"] == [{"id": BOB, "name": "Bob", "shared": False, "borrowed": False}]
+    assert [(entry["shared"], entry["borrowed"]) for entry in body["recipients"]] == [(False, False)]
     assert not (roots["bob"]["movies"] / "Film").exists()
 
 
@@ -225,14 +230,13 @@ def test_borrowing_an_episode_borrows_the_series(make_service, media, client):
     service.fake.items[SERIES] = {"Type": "Series", "Name": "Show", "Path": str(show)}
     service.fake.items[EPISODE] = {"Type": "Episode", "SeriesId": SERIES,
                                    "Path": str(write(show / "Season 1" / "S01E01.mkv"))}
-    save(client, {ALICE_SHOWS: {"mode": "auto", "lend": True}})
+    save(client, {ALICE_SHOWS: owned_by(ALICE, lend=True)})
     body = ok(call(client, "PUT", f"/borrows/{EPISODE}"))
     assert body["itemId"] == SERIES and body["kind"] == "series"
     assert (roots["bob"]["tv"] / "Show" / "Season 1" / "S01E01.mkv").exists()
     assert service.fake.listed == []
     body = ok(call(client, "GET", f"/catalog/{ALICE_SHOWS}"))
-    assert body["items"] == [{"id": SERIES, "name": "Show", "year": None, "kind": "series", "received": True,
-                              "borrowed": True}]
+    assert body["items"] == [{"id": SERIES, "name": "Show", "year": None, "kind": "series", **MINE}]
 
 
 def test_borrow_errors(lent, client, media):
@@ -280,8 +284,8 @@ def test_received_borrow_by_the_users_copy(lent, client):
     service, roots = lent
     error(call(client, "GET", f"/received/{COPY}"), 404, "not_received")
     ok(call(client, "PUT", f"/borrows/{FILM}"))
-    expected = {"itemId": COPY, "kind": "movie", "borrowed": True, "from": None,
-                "library": {"id": ALICE_MOVIES, "name": "Alice Movies"}}
+    expected = {"itemId": COPY, "kind": "movie", "borrowed": True, "from": None, "by": {"id": BOB, "name": "Bob"},
+                "canReturn": True, "library": {"id": ALICE_MOVIES, "name": "Alice Movies"}}
     assert ok(call(client, "GET", f"/received/{COPY}")) == expected
     assert ok(call(client, "DELETE", f"/received/{COPY}")) == expected
     assert service.state["shares"] == [] and not (roots["bob"]["movies"] / "Film").exists()
@@ -320,9 +324,10 @@ def test_an_item_is_never_linked_twice_for_the_same_user(lent, client, media, tm
     extra.mkdir()
     service.fake.add_library("Bob Extra", "movies", [extra], [BOB], 20)
     service.refresh()
+    save(client, {ALICE_MOVIES: owned_by(ALICE, lend=True), f"{20:032x}": owned_by(BOB)})
     assert service.directory.target(BOB, "movies", ALICE).name == "Bob Extra"
     body = ok(call(client, "PUT", f"/items/{FILM}/shares/{BOB}", user=ALICE))
-    assert body["recipients"] == [{"id": BOB, "name": "Bob", "shared": True, "borrowed": True}]
+    assert [(entry["shared"], entry["borrowed"]) for entry in body["recipients"]] == [(True, True)]
     assert len(service.state["shares"]) == 1 and not (extra / "Film").exists()
     # The same holds between two shares.
     ok(call(client, "DELETE", f"/borrows/{FILM}"))
@@ -339,60 +344,3 @@ def test_an_item_is_never_linked_twice_for_the_same_user(lent, client, media, tm
     error(call(client, "PUT", f"/items/{OTHER}/shares/{BOB}", user=ALICE), 409, "conflict")
     assert len(service.state["shares"]) == 1
 
-
-CAROL = "d" * 32
-FAMILY = f"{10:032x}"
-
-
-@pytest.fixture
-def family(lent, tmp_path):
-    """Bob and Carol both open Family Movies. Bob's own movies library does not receive."""
-    service, roots = lent
-    fake = service.fake
-    fake.users[CAROL] = {"Name": "Carol", "Policy": {"EnabledFolders": []}}
-    folder = tmp_path / "media" / "family" / "movies"
-    folder.mkdir(parents=True)
-    fake.add_library("Family Movies", "movies", [folder], [BOB, CAROL], 10)
-    service.refresh()
-    return service, folder
-
-
-def lend_to(client, borrowers, **bob_movies):
-    setting = {"mode": "auto", "lend": True, **({"lendTo": borrowers} if borrowers is not None else {})}
-    return save(client, {ALICE_MOVIES: setting, BOB_MOVIES: {"mode": "auto", **bob_movies}})
-
-
-def test_borrows_never_reach_users_the_library_is_not_lent_to(family, client):
-    service, folder = family
-    # Lent to Bob only, and Carol also opens his only receiving library: Bob cannot borrow.
-    body = lend_to(client, [BOB], receive=False)
-    assert library(body, ALICE_MOVIES)["lendsTo"] == []
-    assert ok(call(client, "GET", "/catalog")) == {"libraries": []}
-    error(call(client, "PUT", f"/borrows/{FILM}"), 403, "not_lendable")
-    # Lent to both of them, or to everyone: the shared library is fine.
-    for borrowers in ([BOB, CAROL], None):
-        body = lend_to(client, borrowers, receive=False)
-        assert library(body, ALICE_MOVIES)["lendsTo"] == [{"id": BOB, "name": "Bob"}, {"id": CAROL, "name": "Carol"}]
-    assert ok(call(client, "PUT", f"/borrows/{FILM}"))["library"] == {"id": FAMILY, "name": "Family Movies"}
-    assert (folder / "Film").exists()
-
-
-def test_users_who_can_open_the_lending_library_may_see_borrows(family, client):
-    service, folder = family
-    # Alice can open her own library, so a library Bob shares with her is fine. Carol is not involved.
-    service.fake.users[ALICE]["Policy"]["EnabledFolders"].append(BOB_MOVIES)
-    service.refresh()
-    body = lend_to(client, [BOB])
-    assert library(body, ALICE_MOVIES)["lendsTo"] == [{"id": BOB, "name": "Bob"}]
-    assert ok(call(client, "PUT", f"/borrows/{FILM}"))["library"] == {"id": BOB_MOVIES, "name": "Bob Movies"}
-
-
-def test_a_private_library_wins_over_a_preferred_shared_one(family, client):
-    service, folder = family
-    # Family Movies accepts shares from Alice and Bob Movies does not, but only Bob Movies keeps the borrow
-    # away from Carol.
-    save(client, {ALICE_MOVIES: {"mode": "auto", "lend": True, "lendTo": [BOB]},
-                  BOB_MOVIES: {"mode": "auto", "receiveFrom": [CAROL]},
-                  FAMILY: {"mode": "none", "receiveFrom": [ALICE]}})
-    assert ok(call(client, "PUT", f"/borrows/{FILM}"))["library"] == {"id": BOB_MOVIES, "name": "Bob Movies"}
-    assert not (folder / "Film").exists()

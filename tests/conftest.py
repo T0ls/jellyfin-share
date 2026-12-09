@@ -1,3 +1,5 @@
+import json
+
 import httpx
 import pytest
 
@@ -5,6 +7,18 @@ from app import main
 
 ALICE, BOB, ADMIN = "a" * 32, "b" * 32, "c" * 32
 PLUGIN_TOKEN = "p" * 40
+# Library IDs from FakeJellyfin: Alice Movies 1, Alice Shows 2, Bob Movies 3, Bob Shows 4.
+LIBRARIES = {"alice_movies": f"{1:032x}", "alice_shows": f"{2:032x}", "bob_movies": f"{3:032x}",
+             "bob_shows": f"{4:032x}"}
+
+
+def owned_by(user_id, **extra):
+    return {"owners": [user_id], "receive": True, "lend": False, **extra}
+
+
+# Each user owns their personal libraries, which receive from everyone.
+PERSONAL = {LIBRARIES["alice_movies"]: owned_by(ALICE), LIBRARIES["alice_shows"]: owned_by(ALICE),
+            LIBRARIES["bob_movies"]: owned_by(BOB), LIBRARIES["bob_shows"]: owned_by(BOB)}
 
 
 class FakeJellyfin:
@@ -117,12 +131,18 @@ def make_service(media, monkeypatch):
     created = []
     fake = FakeJellyfin(roots)
 
-    def factory(mode="hardlink", refresh=True, plugin_token=PLUGIN_TOKEN):
+    def factory(mode="hardlink", refresh=True, plugin_token=PLUGIN_TOKEN, settings=PERSONAL):
+        """settings: library settings to store before starting (PERSONAL by default), or None for none."""
         monkeypatch.setenv("JELLYFIN_URL", "http://jellyfin:8096")
         monkeypatch.setenv("JELLYFIN_API_KEY", "api-key")
         monkeypatch.setenv("LINK_MODE", mode)
         monkeypatch.setenv("STATE_FILE", str(tmp_path / "state" / "shares.json"))
         monkeypatch.setenv("PLUGIN_TOKEN", plugin_token or "")
+        state = tmp_path / "state" / "shares.json"
+        if settings is not None and not state.exists():
+            state.parent.mkdir(parents=True, exist_ok=True)
+            state.write_text(json.dumps({"version": 2, "shares": [], "updates": {}, "libraries": {
+                "format": main.SETTINGS_FORMAT, "revision": 0, "settings": settings}}))
         service = main.ShareService()
         service.http = httpx.Client(transport=httpx.MockTransport(fake.handler))
         service.fake = fake

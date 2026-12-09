@@ -26,7 +26,7 @@ jellyfin-share has no public port: only Jellyfin talks to it.
 
 ## Requirements
 
-- Jellyfin 12.4 or later in Docker, with the Jellyfin Share plugin 0.4.0.0 or later. Version 0.7.0.0 or later is recommended: it previews library settings, chooses whom libraries receive from and lend to, and protects symlink shares from deletion.
+- Jellyfin 12.4 or later in Docker, with the Jellyfin Share plugin 0.8.0.0 or later (plugin API v2).
 - Media on Linux-local storage that both containers can mount.
 - Movie and series libraries laid out as described in [Library layout](#library-layout).
 
@@ -82,7 +82,7 @@ docker compose up -d jellyfin
 ```
 
 1. Open `http://<server>:8096` and complete the Jellyfin setup.
-2. Create the users and their libraries. See [Library ownership](#library-ownership).
+2. Create the users and their libraries. See [Library owners](#library-owners).
 3. Under **Dashboard → API Keys**, create a key for jellyfin-share and add it to `.env`:
 
    ```sh
@@ -111,7 +111,7 @@ The log lists each library with its owners and the users it receives shares for,
    - **Plugin token**: the `PLUGIN_TOKEN` value from `.env`
 
    Save, then select **Test connection**. It must report that the sidecar is reachable and ready.
-4. In the same settings page, check the owner of each library and fix any problem it reports. See [Library ownership](#library-ownership).
+4. In the same settings page, choose the owners of each library and fix any problem it reports. See [Library owners](#library-owners).
 5. Reload Jellyfin Web with Ctrl+F5, open a movie you own, and look for **Manage sharing** in the bottom-right corner.
 
 Third-party plugins run with the full privileges of the Jellyfin server. The plugin is open source; review it before installing.
@@ -143,25 +143,19 @@ Run the container as the user that owns the media. The image needs no capabiliti
 
 jellyfin-share reads users, libraries, and access rights from Jellyfin. With the plugin, changes made in Jellyfin apply within seconds. Without it, or for changes outside Jellyfin, within 5 minutes or at the next restart.
 
-### Library ownership
+### Library owners
 
-Owners of a library share its items and unshare them. In **Dashboard → Plugins → Jellyfin Share**, an administrator chooses for each movie and series library:
+In **Dashboard → Plugins → Jellyfin Share**, an administrator configures every movie and series library. A new library is **not configured**: it does nothing until its settings are saved. When only one user can access it, that user is suggested as its owner.
 
-| Owner | Who shares from the library |
-| --- | --- |
-| **Automatic** (default) | The only user who can access it. Users with **Enable access to all libraries** do not count. With several users, nobody |
-| **A user** | That user, who must be able to access the library |
-| **Everyone with access** | Every user who can access it. Any of them can unshare what another shared |
-| **Nobody** | Nobody |
-
-Settings refer to users and libraries by ID, so renaming them changes nothing. A setting that no longer applies, for example an owner who was deleted or lost access, makes the library unshareable until it is fixed. The settings page shows why.
-
-- **Receives shares** sets whether a library receives shares, from everyone or only from chosen users. A share goes into a library of the recipient’s of the same type that receives from the user who shares: the one the fewest users can access, then the first by name. Everyone who can access that library sees the shared item.
-- Users who can already access the item’s library are not offered as recipients. Users with **Enable access to all libraries** therefore never receive.
-- **Lends** (off by default, sidecar 2.3.0 and plugin 0.7.0.0 or later) lets users borrow from the library themselves, everyone or only chosen users. Borrowers see the library's titles and posters in a catalog, and a borrow goes into one of their receiving libraries, as a share would. When a library lends to chosen users only, a borrow goes only into a library that nobody else can access except those users and the library's own users, so users without such a library cannot borrow. Users who can already access the library, and users with **Enable access to all libraries**, never borrow. Turn it on only for libraries whose titles you are happy for those users to see.
+- **Owners**: among the users who can access the library, the administrator marks its owners. Owners share the library's items, unshare them (also what another owner shared), and receive shares and borrows into it. Users with access who are not owners are **viewers**: they see everything in the library, including what its owners receive or borrow, and change nothing.
+- **Receives shares** sets whether the library receives shares for its owners, from everyone or only from chosen users. You can share only with users who **own** a library that receives from you, and the share goes there: the one the fewest users can access, then the first by name. **Manage sharing** shows, next to each user, everyone who will see the item.
+- **Lends** (off by default) lets users borrow from the library themselves, everyone or only chosen users. Borrowers see the library's titles and posters in a catalog. A user can borrow only into a library they own that receives. Users who can already access the library, and users with **Enable access to all libraries**, never borrow or receive. Turn lending on only for libraries whose titles you are happy for those users to see.
+- **No duplicates**: nobody gets an item they already see, through their own library or one they view. When a new share or borrow makes another user's copy unnecessary (everyone who sees it now sees the new one), that copy is paused, and it comes back when the new one is removed.
+- Settings refer to users and libraries by ID, so renaming them changes nothing. An owner who was deleted or lost access is ignored, and the settings page shows why.
 - In **Dashboard → Users → Access**, disable media deletion for users.
 - A folder must belong to one library only, and library folders must not be inside each other.
 - The first share into a folder adds a hidden `.jellyfin-share` file there. It keeps Jellyfin scanning the folder after the last share is removed. Leave it in place.
+- The log reports shares that break these rules after a settings or access change (for example, in a library the recipient no longer owns), items a user sees twice, and symlinks in library folders that jellyfin-share did not create. Changes to settings or access never move files.
 
 ### Movies
 
@@ -259,9 +253,17 @@ Large libraries may exceed the host’s inotify limit. The log then says so, and
 
 Sign in to Jellyfin Web, open a movie or series you own, select **Manage sharing**, and choose **Share** or **Unshare** next to a user. Jellyfin may take a moment to show the change in the recipient’s library.
 
-If a library is lent to you, select **Borrow** on the home page or a library view, pick the library, and choose **Borrow** next to a title. It appears in your library shortly. Choose **Return** there, or on the item’s page under the same button, to remove it again. Recipients can also return items shared with them. Owners see borrowers in **Manage sharing** and can remove a borrow with **Unshare**.
+If a library is lent to you, select **Borrow** on the home page or a library view, pick the library, and choose **Borrow** next to a title. It appears in your library shortly. Choose **Return** there, or on the item’s page under the same button, to remove it again. Owners of the library a share or borrow is in can return it; viewers cannot. Owners of the original see borrowers in **Manage sharing** and can remove a borrow with **Unshare**.
 
 Sharing is managed from Jellyfin Web in a browser. Recipients can watch shared items in any Jellyfin app.
+
+## Upgrading from 2.x
+
+Version 3 uses plugin API v2: update the plugin to 0.8.0.0 or later together with jellyfin-share.
+
+- **Automatic** ownership is gone. On its first start, jellyfin-share converts the settings and logs each conversion: a library that one user could access is owned by that user, **A user** and **Nobody** keep their owner, and **Everyone with access** makes everyone who could access the library an owner. Libraries that several users accessed automatically are not configured: choose their owners.
+- Shares and borrows now go only into libraries their recipients own. A user who only views someone else's library can no longer receive: make them an owner of a library of their own.
+- Existing shares stay where they are. Check the log for shares that break the new rules.
 
 ## Upgrading from 1.x
 

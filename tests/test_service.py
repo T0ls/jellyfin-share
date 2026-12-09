@@ -92,7 +92,8 @@ def test_share_and_unshare_round_trip(make_service, media, mode):
     target = roots["bob"]["movies"] / "Film"
     assert change(1, "bob", "share") == {"shared": True}
     assert target.is_symlink() if mode == "symlink" else (target / "Film.mkv").stat().st_nlink == 2
-    assert recipients(1) == [{"id": BOB, "name": "Bob", "shared": True, "borrowed": False}]
+    assert recipients(1) == [{"id": BOB, "name": "Bob", "shared": True, "borrowed": False, "suspended": False,
+                              "via": None, "viewers": [{"id": BOB, "name": "Bob"}]}]
     assert change(1, "bob", "unshare") == {"shared": False}
     assert not os.path.lexists(target)
     assert [update[0] for update in service.state["updates"].values()] == ["Deleted"]
@@ -320,9 +321,14 @@ def test_new_user_is_picked_up_on_refresh(make_service, media, tmp_path):
     folder.mkdir()
     make_service.fake.users[carol] = {"Name": "Carol", "Policy": {"EnabledFolders": []}}
     make_service.fake.add_library("Carol Movies", "movies", [folder], [carol], 9)
-    assert carol not in service.directory.owned
+    assert carol not in service.directory.enabled
     service.refresh()
-    assert service.directory.target(carol, "movies", ALICE).locations[0] == folder
+    assert carol in service.directory.enabled
+    # A new library is not configured, so it does not receive until an administrator chooses its owners.
+    assert service.directory.target(carol, "movies", ALICE) is None
+    report = next(entry for entry in service.directory.report if entry["name"] == "Carol Movies")
+    assert report["setting"] is None and report["suggestedOwners"] == [carol]
+    assert [problem["code"] for problem in report["problems"]] == ["unconfigured"]
 
 
 def test_version_1_state_is_migrated(make_service, media):

@@ -39,15 +39,24 @@
         .jfs-badge { font-size: 0.75em; padding: 0.15em 0.7em; border-radius: 1em; white-space: nowrap;
             background: rgba(128, 128, 128, 0.3); letter-spacing: 0.04em; text-transform: uppercase; }
         .jfs-badge-shared { background: #00a4dc; color: #fff; }
+        /* White on Jellyfin's blue is too faint on a light dialog: a darker blue keeps 4.5:1. */
+        .jfs-light .jfs-badge-shared { background: #0077a8; }
         .jfs-close { flex: none; margin: -0.3em -0.5em 0 0; padding: 0.2em 0.4em; border: 0; border-radius: 0.25em;
             background: none; color: inherit; font: inherit; font-size: 1.4em; line-height: 1; cursor: pointer;
             opacity: 0.7; }
         .jfs-close:hover, .jfs-close:focus-visible { opacity: 1; background: rgba(128, 128, 128, 0.2); }
+        /* The dialog focuses the close button when it opens; show a ring only for keyboard focus. */
+        .jfs-close:focus:not(:focus-visible) { outline: none; }
         .jfs-body { padding: 0.4em 1.2em 1.2em; overflow-y: auto; }
         .jfs-search { display: block; width: 100%; box-sizing: border-box; margin: 0.8em 0 0.2em; padding: 0.55em 0.8em;
             border: 1px solid rgba(128, 128, 128, 0.35); border-radius: 0.25em; background: rgba(128, 128, 128, 0.1);
             color: inherit; font: inherit; }
         .jfs-search:focus { outline: none; border-color: #00a4dc; }
+        .jfs-search-box { position: relative; display: block; margin: 0.8em 0 0.2em; }
+        .jfs-search-box:has(.jfs-search[hidden]) { display: none; }
+        .jfs-search-box .jfs-search { margin: 0; padding-left: 2.3em; }
+        .jfs-search-icon { position: absolute; left: 0.55em; top: 50%; transform: translateY(-50%);
+            font-size: 1.25em; opacity: 0.6; pointer-events: none; }
         .jfs-list { list-style: none; margin: 0; padding: 0; }
         .jfs-row { display: flex; align-items: center; gap: 0.8em; padding: 0.7em 0;
             border-bottom: 1px solid rgba(128, 128, 128, 0.2); }
@@ -56,6 +65,20 @@
             border-radius: 50%; overflow: hidden; background: rgba(128, 128, 128, 0.3); font-weight: 600; }
         .jfs-avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
         .jfs-who { flex: 1; min-width: 0; }
+        /* Viewers of a copy overlap by 40%, like co-authors on GitHub, with the recipient on top. On hover or
+           focus they spread out over the text instead of widening the row, so nothing beside them moves. */
+        .jfs-stack { flex: none; display: flex; align-items: center; outline: none; }
+        /* Opaque, so an avatar never shows the one beneath it through its translucent grey. */
+        .jfs-stack .jfs-avatar { margin-left: -0.95em; box-shadow: 0 0 0 2px var(--jfs-bg, #202020);
+            background: linear-gradient(rgba(128, 128, 128, 0.3), rgba(128, 128, 128, 0.3)), var(--jfs-bg, #202020);
+            transition: transform 0.2s ease; }
+        .jfs-stack .jfs-avatar:first-child { margin-left: 0; }
+        .jfs-stack:hover .jfs-avatar, .jfs-stack:focus-visible .jfs-avatar {
+            transform: translateX(calc(var(--jfs-i, 0) * 1.2em)); }
+        .jfs-stack:focus-visible .jfs-avatar:first-child { box-shadow: 0 0 0 2px var(--jfs-bg, #202020),
+            0 0 0 4px #00a4dc; }
+        @media (prefers-reduced-motion: reduce) { .jfs-stack .jfs-avatar { transition: none; } }
+        .jfs-also { display: block; margin-top: 0.2em; }
         .jfs-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .jfs-state { display: block; margin-top: 0.15em; font-size: 0.85em; opacity: 0.7; }
         .jfs-row .jfs-action { flex: none; min-width: 6.5em; margin: 0; padding: 0.55em 1em; font-size: 0.9em; }
@@ -73,6 +96,9 @@
         .jfs-select { appearance: auto; }
         .jfs-select option { color: #000; }
         .jfs-more { display: block; margin: 0.8em auto 0; }
+        /* The catalog is larger than the share dialog, so posters are recognisable. */
+        .jfs-dialog.jfs-dialog-catalog { width: min(94vw, 44rem); max-height: 88vh; margin-top: 6vh; }
+        .jfs-dialog-catalog .jfs-poster { width: 4em; height: 6em; }
     `;
 
     function floatingButton(id, icon, label) {
@@ -126,6 +152,12 @@
     search.placeholder = 'Search users';
     search.setAttribute('aria-label', 'Search users');
     search.hidden = true;
+    const searchBox = document.createElement('span');
+    searchBox.className = 'jfs-search-box';
+    const searchIcon = document.createElement('span');
+    searchIcon.className = 'material-icons search jfs-search-icon';
+    searchIcon.setAttribute('aria-hidden', 'true');
+    searchBox.append(searchIcon, search);
     const librarySelect = document.createElement('select');
     librarySelect.className = 'jfs-search jfs-select';
     librarySelect.setAttribute('aria-label', 'Library');
@@ -143,7 +175,7 @@
     const status = document.createElement('p');
     status.className = 'jfs-message';
     status.setAttribute('role', 'status');
-    body.append(librarySelect, search, rows, empty, more);
+    body.append(librarySelect, searchBox, rows, empty, more);
     // Outside the scrolling list, so results stay visible next to the row that was changed.
     const footer = document.createElement('div');
     footer.className = 'jfs-footer';
@@ -164,11 +196,31 @@
     }
 
     // Follow the active Jellyfin theme, light or dark.
+    // Follow the active Jellyfin theme, light or dark. Themes colour different elements (the light theme leaves
+    // body transparent), so use the first opaque background among the page's containers.
+    const THEME_SOURCES = ['.skinBody', '.backgroundContainer', 'body', 'html'];
     function applyTheme() {
-        const page = getComputedStyle(document.body);
-        const transparent = /^(?:transparent|rgba\(0, 0, 0, 0\))$/.test(page.backgroundColor);
-        dialog.style.backgroundColor = transparent ? '#202020' : page.backgroundColor;
-        dialog.style.color = transparent ? '#fff' : page.color;
+        let background = null;
+        for (const selector of THEME_SOURCES) {
+            const node = selector === 'body' ? document.body : selector === 'html' ? document.documentElement
+                : document.querySelector?.(selector);
+            if (!node) continue;
+            const color = getComputedStyle(node).backgroundColor;
+            const alpha = /^rgba\([^)]*,\s*([\d.]+)\)$/.exec(color || '');
+            if (color && color !== 'transparent' && !(alpha && Number(alpha[1]) < 0.5)) {
+                background = color;
+                break;
+            }
+        }
+        // Dark themes keep the dialog's own dark grey and white text, which stand out from the page. Light themes
+        // take the page colours.
+        const rgb = /^rgba?\(\s*(\d+),\s*(\d+),\s*(\d+)/.exec(background || '');
+        const light = Boolean(rgb) && (0.299 * rgb[1] + 0.587 * rgb[2] + 0.114 * rgb[3]) > 140;
+        const text = getComputedStyle(document.body).color;
+        dialog.classList.toggle('jfs-light', light);
+        dialog.style.backgroundColor = light ? background : '#202020';
+        dialog.style.setProperty('--jfs-bg', dialog.style.backgroundColor);
+        dialog.style.color = light && text ? text : '#fff';
     }
 
     function currentItem() {
@@ -193,6 +245,14 @@
             return typeof details?.Type !== 'string' || SHAREABLE_TYPES.has(details.Type);
         } catch {
             return true;
+        }
+    }
+
+    function currentUserId() {
+        try {
+            return window.ApiClient?.getCurrentUserId?.()?.replace(/-/g, '').toLowerCase() || null;
+        } catch {
+            return null;
         }
     }
 
@@ -316,13 +376,56 @@
         }).catch(() => {});
     }
 
+    // Everyone who sees the recipient's copy, as overlapping avatars that spread out on hover.
+    function viewerStack(recipient, item) {
+        const viewers = Array.isArray(recipient.viewers) && recipient.viewers.length
+            ? recipient.viewers : [{ id: recipient.id, name: recipient.name }];
+        const stack = document.createElement('span');
+        stack.className = 'jfs-stack';
+        stack.tabIndex = viewers.length > 1 ? 0 : -1;
+        stack.setAttribute('role', 'img');
+        stack.setAttribute('aria-label', `Seen by ${viewers.map(viewer => viewer.name).join(', ')}`);
+        viewers.forEach((viewer, index) => {
+            const face = avatar(viewer, item);
+            face.title = viewer.name;
+            face.style.zIndex = String(viewers.length - index);
+            face.style.setProperty('--jfs-i', String(index));
+            stack.append(face);
+        });
+        return stack;
+    }
+
+    function recipientState(recipient) {
+        const state = document.createElement('span');
+        state.className = 'jfs-state';
+        if (recipient.shared && !recipient.suspended) {
+            const badge = document.createElement('span');
+            badge.className = 'jfs-badge jfs-badge-shared';
+            badge.textContent = recipient.borrowed ? 'Borrowed' : 'Shared';
+            state.append(badge);
+        } else if (recipient.via) {
+            state.textContent = recipient.suspended
+                ? `Paused: sees ${recipient.via.name}'s copy`
+                : `Already sees ${recipient.via.name}'s copy`;
+        } else {
+            state.textContent = 'Not shared';
+        }
+        const others = (recipient.viewers || []).filter(viewer => viewer.id !== recipient.id);
+        if (others.length) {
+            const also = document.createElement('span');
+            also.className = 'jfs-also';
+            also.textContent = `Also seen by ${others.map(viewer => viewer.name).join(', ')}`;
+            state.append(also);
+        }
+        return state;
+    }
+
     function renderRecipients(item, recipients, signal) {
+        const query = search.value.trim().toLocaleLowerCase();
         rows.replaceChildren();
-        search.value = '';
         search.hidden = recipients.length < 7;
         empty.hidden = recipients.length > 0;
         empty.textContent = 'No other user can receive this item.';
-        setStatus('');
         for (const recipient of recipients) {
             const row = document.createElement('li');
             row.className = 'jfs-row';
@@ -331,55 +434,44 @@
             const name = document.createElement('span');
             name.className = 'jfs-name';
             name.textContent = recipient.name;
-            const state = document.createElement('span');
-            state.className = 'jfs-state';
-            who.append(name, state);
-            const button = document.createElement('button');
-            button.type = 'button';
-            const paint = busy => {
-                state.replaceChildren();
-                if (recipient.shared) {
-                    const badge = document.createElement('span');
-                    badge.className = 'jfs-badge jfs-badge-shared';
-                    badge.textContent = recipient.borrowed ? 'Borrowed' : 'Shared';
-                    state.append(badge);
-                } else {
-                    state.textContent = 'Not shared';
-                }
-                button.className = `raised emby-button jfs-action${recipient.shared ? '' : ' button-submit'}`;
-                button.textContent = busy ? (recipient.shared ? 'Unsharing…' : 'Sharing…')
-                    : (recipient.shared ? 'Unshare' : 'Share');
-                button.setAttribute('aria-label', `${recipient.shared ? 'Unshare' : 'Share'} with ${recipient.name}`);
-            };
-            paint(false);
-            button.addEventListener('click', async () => {
-                button.disabled = true;
-                paint(true);
-                setStatus('');
-                try {
-                    const result = await request(item, signal, { recipient, share: !recipient.shared });
-                    if (signal.aborted) return;
-                    const updated = result.recipients.find(other =>
-                        recipient.id ? other.id === recipient.id : other.name === recipient.name);
-                    if (updated) {
-                        recipient.shared = updated.shared;
-                        recipient.borrowed = updated.borrowed === true;
-                    }
-                    setStatus(recipient.shared ? `Shared with ${recipient.name}.`
-                        : `No longer shared with ${recipient.name}.`, 'success');
-                } catch (error) {
-                    if (!signal.aborted) setStatus(error.message, 'error');
-                } finally {
-                    button.disabled = false;
-                    paint(false);
-                }
-            });
+            who.append(name, recipientState(recipient));
             row.dataset.name = recipient.name.toLocaleLowerCase();
-            row.append(avatar(recipient, item), who, button);
+            row.hidden = Boolean(query) && !row.dataset.name.includes(query);
+            row.append(viewerStack(recipient, item), who);
+            // Someone who already sees another user's copy cannot get their own.
+            if (recipient.shared || !recipient.via) {
+                const button = document.createElement('button');
+                button.type = 'button';
+                const verb = recipient.shared ? 'Unshare' : 'Share';
+                button.className = `raised emby-button jfs-action${recipient.shared ? '' : ' button-submit'}`;
+                button.textContent = verb;
+                button.setAttribute('aria-label', `${verb} with ${recipient.name}`);
+                button.addEventListener('click', async () => {
+                    for (const other of rows.querySelectorAll('.jfs-action')) other.disabled = true;
+                    button.textContent = recipient.shared ? 'Unsharing…' : 'Sharing…';
+                    setStatus('');
+                    try {
+                        const result = await request(item, signal, { recipient, share: !recipient.shared });
+                        if (signal.aborted) return;
+                        // A change can pause or restore other users' copies, so redraw every row.
+                        renderRecipients(item, result.recipients, signal);
+                        const updated = result.recipients.find(other => other.id === recipient.id);
+                        setStatus(updated?.shared ? `Shared with ${recipient.name}.`
+                            : `No longer shared with ${recipient.name}.`, 'success');
+                    } catch (error) {
+                        if (signal.aborted) return;
+                        setStatus(error.message, 'error');
+                        for (const other of rows.querySelectorAll('.jfs-action')) other.disabled = false;
+                        button.textContent = verb;
+                    }
+                });
+                row.append(button);
+            }
             rows.append(row);
         }
     }
 
+    // Which dialog is open: 'share' (users of an item) or 'catalog' (titles to borrow).
     let mode = 'share';
     search.addEventListener('input', () => {
         if (mode === 'catalog') {
@@ -400,6 +492,7 @@
         controller?.abort();
         controller = new AbortController();
         mode = newMode;
+        dialog.classList.toggle('jfs-dialog-catalog', mode === 'catalog');
         title.textContent = heading;
         search.placeholder = searchLabel;
         search.setAttribute('aria-label', searchLabel);
@@ -431,7 +524,11 @@
             : `Shared by ${origin || 'another user'}`;
         const state = document.createElement('span');
         state.className = 'jfs-state';
-        state.textContent = 'Returning removes it from your library. The original stays.';
+        const mine = received.by?.id === currentUserId();
+        state.textContent = received.canReturn
+            ? 'Returning removes it from this library. The original stays.'
+            : `It is ${mine || !received.by ? 'in a library' : `${received.by.name}'s copy`}. Only the owners of `
+              + 'this library can remove it.';
         who.append(name, state);
         const button = document.createElement('button');
         button.type = 'button';
@@ -453,7 +550,8 @@
                 setStatus(error.message, 'error');
             }
         });
-        row.append(who, button);
+        row.append(who);
+        if (received.canReturn !== false) row.append(button);
         rows.replaceChildren(row);
     }
 
@@ -474,6 +572,7 @@
             if (signal.aborted) return;
             describe(item, result);
             renderRecipients(item, result.recipients, signal);
+            setStatus('');
         } catch (error) {
             if (!signal.aborted) setStatus(error.message, 'error');
         }
@@ -516,7 +615,7 @@
             image.loading = 'lazy';
             image.addEventListener('error', () => image.remove(), { once: true });
             image.src = client.getUrl(`Items/${encodeURIComponent(entry.id)}/Images/Primary`,
-                { maxHeight: 144, quality: 90 });
+                { fillHeight: 288, quality: 90 });
             box.append(image);
         }
         return box;
@@ -537,7 +636,10 @@
         button.type = 'button';
         const paint = busy => {
             state.replaceChildren();
-            if (entry.received) {
+            if (entry.received && entry.via) {
+                // Another user's copy, in a library this user can open: nothing to borrow or return.
+                state.textContent = `In ${entry.via.name}'s library`;
+            } else if (entry.received) {
                 const badge = document.createElement('span');
                 badge.className = 'jfs-badge jfs-badge-shared';
                 badge.textContent = entry.borrowed ? 'Borrowed' : 'Shared with you';
@@ -545,6 +647,7 @@
             } else {
                 state.textContent = 'Available';
             }
+            button.hidden = entry.received && !entry.canReturn;
             button.className = `raised emby-button jfs-action${entry.received ? '' : ' button-submit'}`;
             button.textContent = busy ? (entry.received ? 'Returning…' : 'Borrowing…')
                 : (entry.received ? 'Return' : 'Borrow');
@@ -561,6 +664,8 @@
                 if (signal.aborted) return;
                 entry.received = result?.received === true;
                 entry.borrowed = result?.borrowed === true;
+                entry.via = result?.via || null;
+                entry.canReturn = result?.canReturn === true;
                 setStatus(entry.received
                     ? `Borrowed ${entry.name}. It appears in ${result.library?.name || 'your library'} shortly.`
                     : `Returned ${entry.name}.`, 'success');
