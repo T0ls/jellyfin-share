@@ -28,9 +28,9 @@ Every request carries:
 
 IDs (users, items, and libraries) are Jellyfin GUIDs, accepted as 32 hex digits (`Guid.ToString("N")`) or in the dashed form, in either case. Responses always use 32 lowercase hex digits. A library ID is the library's item ID, `ItemId` in `GET /Library/VirtualFolders`.
 
-Item routes (`/items/…`) answer `403 not_participant` for users who own no library. The catalog, borrow, and received routes accept any enabled user.
+Item routes (`/items/…`) answer `403 not_participant` for users who own no library. The catalog, borrow, received, and `/me` routes accept any enabled user.
 
-Only `PUT /plugin/v2/libraries` and `POST /plugin/v2/libraries/preview` take a request body, as JSON with `Content-Type: application/json`. Responses are JSON and carry `Cache-Control: no-store`.
+Only `PUT /plugin/v2/libraries`, `POST /plugin/v2/libraries/preview`, `PUT /plugin/v2/me/libraries`, `POST /plugin/v2/me/libraries/preview`, and `PUT /plugin/v2/me/preferences` take a request body, as JSON with `Content-Type: application/json`. Responses are JSON and carry `Cache-Control: no-store`.
 
 Share, unshare, borrow, and return operations are serialized in the sidecar and can take a while for large folders (one hardlink per file). Use a timeout of at least 60 seconds for `PUT` and `DELETE`.
 
@@ -43,6 +43,7 @@ Every movie and series library is configured by an administrator in the plugin. 
 - **Not configured**: a library without a setting. It is inert: nobody shares from it, it receives nothing, and it lends nothing. `GET /plugin/v2/libraries` reports it with the problem `unconfigured` and `suggestedOwners`: the only user who can open it, if exactly one non-all-library user can, else empty. New libraries start here.
 - **Owners** (`owners`): the users the administrator marks as owners, among those who can open the library (all-library users included). Owners share the library's items, unshare them (any owner can unshare what another owner shared), and receive into it. Everyone else who can open the library is a **viewer**: they see everything in it, including what its owners received or borrowed, and change nothing. An empty list is allowed: the library is configured but has no owner.
 - An owner who is deleted, disabled, or has no access is ignored and reported as a problem. The other owners still count.
+- **Owner editing** (since 3.1.0): unless the administrator turns it off (`ownerEditing: false`), owners can change receiving and lending of the libraries they own themselves, through the `/me` routes. Only administrators choose owners.
 - Shares already made stay in place when settings change. The current owners manage them.
 
 **Receiving.** A library with `receive: true` receives shares for its owners: from every user, or, when `receiveFrom` lists user IDs, only from those users. The sender is the acting user who shares. A share for a recipient goes into a library of the same kind that the recipient **owns** and that receives from the sender: the one the fewest users can open, then the first by name. Users who own no such library cannot receive from that sender. Everyone who can open the target library sees the share: the dialog shows them (`viewers`).
@@ -101,6 +102,7 @@ The movie and series libraries, their settings, and what the sidecar derives fro
 ```json
 {
   "revision": 7,
+  "ownerEditing": true,
   "users": [{"id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "Alice"},
             {"id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "name": "Bob"}],
   "libraries": [
@@ -114,6 +116,7 @@ The movie and series libraries, their settings, and what the sidecar derives fro
       "access": [{"id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "Alice", "allLibraries": false},
                  {"id": "cccccccccccccccccccccccccccccccc", "name": "Admin", "allLibraries": true}],
       "owners": [{"id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "Alice"}],
+      "viewers": [],
       "receivesFor": [{"id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "Alice", "from": null}],
       "senders": [{"id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "Alice", "eligible": true, "reason": null},
                   {"id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "name": "Bob", "eligible": true, "reason": null}],
@@ -128,11 +131,13 @@ The movie and series libraries, their settings, and what the sidecar derives fro
 
 - `revision`: increases with every saved change. Send it back in `PUT`.
 - `users`: every enabled user, sorted by name.
+- `ownerEditing` (since 3.1.0): whether owners may change receiving and lending of their libraries (see [Libraries](#libraries)). Default `true`.
 - `kind`: `movie` or `series`. `locations`: the library folders, as in Jellyfin.
 - `setting`: as stored, or `null` when the library is not configured. `owners` is always present, sorted. `receive` and `lend` are always present. `receiveFrom` and `lendTo` are present only when the library receives from or lends to chosen users, sorted. IDs of users deleted or disabled since stay in these lists and are ignored.
 - `suggestedOwners`: for a library that is not configured, the owner to preselect (see [Libraries](#libraries)). Empty when configured.
 - `access`: the enabled users who can open the library, sorted by name. Offer these as owners. The others are viewers.
 - `owners`: the effective owners now.
+- `viewers` (since 3.1.0): the users who can open the library and are neither owners nor all-library users, sorted by name.
 - `receivesFor`: the owners whose shares of this kind land here. `from` is `null` when every other enabled user's shares land here, or the list of senders whose shares do.
 - `senders`: every enabled user, sorted by name, for the "Receives from" choice. `eligible` is `false` with `reason: "owns_no_library"` for users who own no usable library of this kind, so cannot share anything that would land here. Show them disabled with the reason.
 - `borrowers`: every enabled user, sorted by name, for the "Lends to" choice: whether they could borrow from this library if it lent to them. Reasons when not eligible: `opens_library` (they can open this library), `all_libraries`, `no_receiving_library` (they own no library of this kind that receives). Show them disabled with the reason.
@@ -157,6 +162,7 @@ Replaces the settings. Answers `200` with the same body as `GET`.
 }
 ```
 
+- `ownerEditing` is optional (since 3.1.0): a boolean that turns owner editing on or off. Leave it out to keep the current value.
 - Each listed library is configured. Libraries not listed become **not configured**. To keep a library configured, send its setting back.
 - `owners` is required: a list of user IDs, possibly empty. `receive` defaults to `true`, `lend` to `false`.
 - `receiveFrom` is optional and allowed only with `receive: true`. Leave it out to receive from every user. An empty list receives from nobody, like `receive: false`.
@@ -173,6 +179,48 @@ Computes the libraries as `PUT /plugin/v2/libraries` would leave them, without s
 - Answers `200` with the same body as `GET`. `revision` is the current one, and each `setting` is the previewed one.
 - A malformed body answers `400 invalid_request`, as for `PUT`.
 - The preview uses the users and libraries the sidecar last read from Jellyfin, so it costs no Jellyfin request and can be called on every change (debounce it).
+
+### `GET /plugin/v2/me`
+
+Since 3.1.0. The acting user's Jellyfin Share settings, for the settings page in the user's own preferences: their preferences and the libraries they own, with the same derived fields as `GET /plugin/v2/libraries`.
+
+```json
+{
+  "revision": 7,
+  "canEdit": true,
+  "preferences": {"showControls": true},
+  "users": [{"id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "Alice"}],
+  "libraries": [{"id": "11111111111111111111111111111111", "name": "Movies Alice", "kind": "movie",
+                 "setting": {"owners": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"], "receive": true, "lend": false},
+                 "owners": [], "viewers": [], "receivesFor": [], "senders": [], "borrowers": [], "lendsTo": [],
+                 "problems": []}]
+}
+```
+
+- `revision`: the settings revision, shared with the administrator's routes. Send it back in `PUT`.
+- `canEdit`: whether the user may change their libraries (`ownerEditing`). When `false`, show the libraries read-only.
+- `libraries`: the configured, usable libraries the user owns, by name, each as in `GET /plugin/v2/libraries` without `locations`, `access`, and `suggestedOwners`. Empty for users who own nothing.
+- `preferences.showControls`: whether the Web client shows the Share and Borrow buttons for this user. Default `true`.
+
+### `PUT /plugin/v2/me/libraries`
+
+Since 3.1.0. Changes receiving and lending of libraries the acting user owns. Answers `200` with the body of `GET /plugin/v2/me`.
+
+```json
+{"revision": 7, "libraries": {"11111111111111111111111111111111": {"receive": true, "lend": true,
+                                                                  "lendTo": ["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]}}}
+```
+
+- Each listed library's `receive`, `receiveFrom`, `lend`, and `lendTo` replace the stored ones, with the same rules and defaults as in `PUT /plugin/v2/libraries`. `owners` is not accepted. Libraries not listed are unchanged.
+- `403 not_owner` when a listed library is not one the user owns, `403 owner_editing_disabled` when `canEdit` is `false`, `409 conflict` for a stale `revision`, `400 invalid_request` for a malformed body. Nothing is saved then.
+
+### `POST /plugin/v2/me/libraries/preview`
+
+Since 3.1.0. Computes `GET /plugin/v2/me` as `PUT /plugin/v2/me/libraries` would leave it, without saving. Same body, `revision` optional and not checked. Same errors except `409`. For the summary while the user edits (debounce it).
+
+### `GET /plugin/v2/me/preferences` and `PUT /plugin/v2/me/preferences`
+
+Since 3.1.0. The acting user's preferences: `{"showControls": true}`. `PUT` takes the same object (every key optional, unknown keys rejected with `400 invalid_request`) and answers the stored preferences. The `GET` is cheap: the Web client calls it on load to decide whether to show its buttons. Hiding the buttons changes nothing else: the user still receives shares and is still offered as a recipient.
 
 ### `GET /plugin/v2/items/{itemId}`
 
@@ -294,6 +342,7 @@ Every error has the same body:
 | 401 | `unauthorized` | Missing or wrong token |
 | 403 | `not_participant` | Item routes: the acting user owns no movie or series library |
 | 403 | `not_owner` | The item is outside the libraries the user owns, or it is a copy the user received, or (return) a copy the user may not remove |
+| 403 | `owner_editing_disabled` | `/me/libraries`: the administrator turned owner editing off |
 | 403 | `not_lendable` | Borrowing: the library or item is not lent to the acting user |
 | 404 | `item_unavailable` | The item does not exist or the user cannot see it |
 | 404 | `original_missing` | Share and borrow: the original media is gone |

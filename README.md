@@ -147,7 +147,16 @@ jellyfin-share reads users, libraries, and access rights from Jellyfin. With the
 
 In **Dashboard → Plugins → Jellyfin Share**, an administrator configures every movie and series library. A new library is **not configured**: it does nothing until its settings are saved. When only one user can access it, that user is suggested as its owner.
 
+> [!WARNING]
+> Prefer **one personal library per user**, and share between them, over libraries that several users access. A library with several users is harder to reason about and easier to get wrong:
+> - Everyone who can access it sees everything shared or lent into it, even if you lent a library to only one of them.
+> - With several owners, any owner can share and unshare its items, and change its receiving and lending, also what another owner set up.
+> - A user who views your library cannot borrow or receive into it, only into a library of their own; users who only view others' libraries cannot receive at all.
+> - Giving someone access later does not move anything: shares already made stay where they are, and the log reports the ones that no longer follow the rules.
+> - With writable media, any of these users who may delete media can delete files through shares in it. Mount media read-only for Jellyfin, and disable media deletion for users.
+
 - **Owners**: among the users who can access the library, the administrator marks its owners. Owners share the library's items, unshare them (also what another owner shared), and receive shares and borrows into it. Users with access who are not owners are **viewers**: they see everything in the library, including what its owners receive or borrow, and change nothing.
+- **Owners can change their libraries** (on by default): owners change receiving and lending of the libraries they own themselves, in their own settings (see [Usage](#usage)). Only administrators choose owners. Turn it off in the plugin settings to manage everything yourself.
 - **Receives shares** sets whether the library receives shares for its owners, from everyone or only from chosen users. You can share only with users who **own** a library that receives from you, and the share goes there: the one the fewest users can access, then the first by name. **Manage sharing** shows, next to each user, everyone who will see the item.
 - **Lends** (off by default) lets users borrow from the library themselves, everyone or only chosen users. Borrowers see the library's titles and posters in a catalog. A user can borrow only into a library they own that receives. Users who can already access the library, and users with **Enable access to all libraries**, never borrow or receive. Turn lending on only for libraries whose titles you are happy for those users to see.
 - **No duplicates**: nobody gets an item they already see, through their own library or one they view. When a new share or borrow makes another user's copy unnecessary (everyone who sees it now sees the new one), that copy is paused, and it comes back when the new one is removed.
@@ -254,6 +263,8 @@ Large libraries may exceed the host’s inotify limit. The log then says so, and
 Sign in to Jellyfin Web, open a movie or series you own, select **Manage sharing**, and choose **Share** or **Unshare** next to a user. Jellyfin may take a moment to show the change in the recipient’s library.
 
 If a library is lent to you, select **Borrow** on the home page or a library view, pick the library, and choose **Borrow** next to a title. It appears in your library shortly. Choose **Return** there, or on the item’s page under the same button, to remove it again. Owners of the library a share or borrow is in can return it; viewers cannot. Owners of the original see borrowers in **Manage sharing** and can remove a borrow with **Unshare**.
+
+Your own settings are under your profile, **Settings → Jellyfin Share**: whether to show the **Manage sharing** and **Borrow** buttons, and, for the libraries you own, whether they receive shares and lend, and from or to whom. A summary shows its effect as you change it: owners, viewers, who receives into each library, and who can borrow from it. Hiding the buttons changes nothing else: you still receive shares.
 
 Sharing is managed from Jellyfin Web in a browser. Recipients can watch shared items in any Jellyfin app.
 

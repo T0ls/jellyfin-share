@@ -95,7 +95,7 @@ def test_report_lists_owners_access_and_receivers(make_service, media, client):
     _, roots = media
     make_service()
     body = libraries(client)
-    assert set(body) == {"revision", "users", "libraries"}
+    assert set(body) == {"revision", "ownerEditing", "users", "libraries"} and body["ownerEditing"] is True
     assert [entry["name"] for entry in body["libraries"]] == ["Alice Movies", "Alice Shows", "Bob Movies",
                                                               "Bob Shows"]
     person = {ADMIN: {"id": ADMIN, "name": "Admin"}, ALICE: {"id": ALICE, "name": "Alice"},
@@ -108,6 +108,7 @@ def test_report_lists_owners_access_and_receivers(make_service, media, client):
         "access": [{"id": ADMIN, "name": "Admin", "allLibraries": True},
                    {"id": ALICE, "name": "Alice", "allLibraries": False}],
         "owners": [person[ALICE]],
+        "viewers": [],
         "receivesFor": [{**person[ALICE], "from": None}],
         "senders": [{**person[ADMIN], "eligible": False, "reason": "owns_no_library"},
                     {**person[ALICE], "eligible": True, "reason": None},

@@ -97,7 +97,24 @@
         .jfs-select option { color: #000; }
         .jfs-more { display: block; margin: 0.8em auto 0; }
         /* The catalog is larger than the share dialog, so posters are recognisable. */
-        .jfs-dialog.jfs-dialog-catalog { width: min(94vw, 44rem); max-height: 88vh; margin-top: 6vh; }
+        .jfs-dialog.jfs-dialog-catalog, .jfs-dialog.jfs-dialog-settings {
+            width: min(94vw, 44rem); max-height: 88vh; margin-top: 6vh; }
+        .jfs-field { display: flex; align-items: center; gap: 0.6em; margin: 0.45em 0; cursor: pointer; }
+        .jfs-field input { flex: none; width: 1.1em; height: 1.1em; margin: 0; accent-color: #00a4dc; }
+        .jfs-field:has(input:disabled) { cursor: default; opacity: 0.6; }
+        .jfs-setting { display: block; }
+        .jfs-library { padding: 0.9em 0; border-bottom: 1px solid rgba(128, 128, 128, 0.2); }
+        .jfs-library-name { margin: 0 0 0.4em; font-size: 1.05em; font-weight: 600; }
+        .jfs-audience { margin-left: 1.7em; }
+        .jfs-users { margin-left: 1.7em; }
+        .jfs-summary { display: grid; grid-template-columns: max-content 1fr; gap: 0.25em 1em; margin: 0.8em 0 0;
+            padding: 0.6em 0.8em; border-radius: 0.25em; background: rgba(128, 128, 128, 0.12); font-size: 0.9em; }
+        .jfs-summary dt { opacity: 0.7; }
+        .jfs-summary dd { margin: 0; overflow-wrap: anywhere; }
+        .jfs-summary .jfs-problem { grid-column: 1 / -1; color: #ff9800; }
+        .jfs-save-row { list-style: none; padding-top: 1em; text-align: right; }
+        /* Jellyfin's button style shows no disabled state: say there is nothing to save yet. */
+        .jfs-dialog .jfs-save:disabled { opacity: 0.5; cursor: default; }
         .jfs-dialog-catalog .jfs-poster { width: 4em; height: 6em; }
     `;
 
@@ -300,14 +317,16 @@
     }
 
     // Calls a plugin route. Errors carry the HTTP status and the plugin's code, if any.
-    async function api(item, path, { method = 'GET', params, signal } = {}) {
+    async function api(item, path, { method = 'GET', params, json, signal } = {}) {
         const token = sessionToken(item);
         // Tokens are placed in a quoted header value, so they must be plain.
         if (!token || !/^[A-Za-z0-9._~+/=-]+$/.test(token)) throw new Error('Sign in to Jellyfin to manage sharing.');
         const url = pluginUrl(item, path);
         for (const [name, value] of Object.entries(params || {})) url.searchParams.set(name, value);
+        const headers = { Authorization: `MediaBrowser Token="${token}"` };
+        if (json !== undefined) headers['Content-Type'] = 'application/json';
         const { response, payload } = await send(url, {
-            method, headers: { Authorization: `MediaBrowser Token="${token}"` }
+            method, headers, ...(json !== undefined ? { body: JSON.stringify(json) } : {})
         }, signal);
         if (!response.ok) {
             const error = failure(response, payload);
@@ -493,6 +512,7 @@
         controller = new AbortController();
         mode = newMode;
         dialog.classList.toggle('jfs-dialog-catalog', mode === 'catalog');
+        dialog.classList.toggle('jfs-dialog-settings', mode === 'settings');
         title.textContent = heading;
         search.placeholder = searchLabel;
         search.setAttribute('aria-label', searchLabel);
@@ -763,6 +783,300 @@
         return /\/(?:home|movies|tv|list)(?:\.html)?\/?$/i.test(route.pathname);
     }
 
+    // --- The user's own settings (Profile → Settings → Jellyfin Share) -------------------------------
+
+    const REASONS = {
+        owns_no_library: 'owns no library of this kind',
+        opens_library: 'can already open this library',
+        all_libraries: 'has access to all libraries',
+        no_receiving_library: 'owns no library of this kind that receives',
+    };
+    let preferenceCache = { token: null, time: 0, showControls: true };
+
+    // Whether to show the Share and Borrow buttons. Older plugins and sidecars have no preference: show them.
+    async function showControls(fresh) {
+        const token = sessionToken(SERVER);
+        if (!token) return true;
+        if (!fresh && preferenceCache.token === token && Date.now() - preferenceCache.time < 300000) {
+            return preferenceCache.showControls;
+        }
+        let shown = true;
+        try {
+            const result = await api(SERVER, 'JellyfinShare/Me/Preferences');
+            shown = result?.showControls !== false;
+        } catch {
+            // Keep the default.
+        }
+        preferenceCache = { token, time: Date.now(), showControls: shown };
+        return shown;
+    }
+
+    function names(people) {
+        return Array.isArray(people) && people.length ? people.map(person => person.name).join(', ') : 'nobody';
+    }
+
+    function field(labelText, control) {
+        const label = document.createElement('label');
+        label.className = 'jfs-field';
+        const text = document.createElement('span');
+        text.textContent = labelText;
+        label.append(control, text);
+        return label;
+    }
+
+    function checkbox(checked, disabled) {
+        const input = document.createElement('input');
+        input.type = 'checkbox';
+        input.checked = Boolean(checked);
+        input.disabled = Boolean(disabled);
+        return input;
+    }
+
+    // "Everyone" or a list of chosen users, each disabled with the reason when they cannot take part.
+    function audience(state, enabledKey, listKey, candidates, everyoneText, chosenText, readOnly, onChange) {
+        const box = document.createElement('div');
+        box.className = 'jfs-audience';
+        const choose = checkbox(Array.isArray(state[listKey]), readOnly || !state[enabledKey]);
+        const users = document.createElement('div');
+        users.className = 'jfs-users';
+        const paint = () => {
+            users.hidden = !state[enabledKey] || !Array.isArray(state[listKey]);
+            choose.disabled = readOnly || !state[enabledKey];
+        };
+        for (const candidate of candidates || []) {
+            const chosen = Array.isArray(state[listKey]) && state[listKey].includes(candidate.id);
+            const input = checkbox(chosen, readOnly || (!candidate.eligible && !chosen));
+            input.addEventListener('change', () => {
+                const list = new Set(state[listKey] || []);
+                if (input.checked) list.add(candidate.id); else list.delete(candidate.id);
+                state[listKey] = [...list];
+                onChange();
+            });
+            const reason = !candidate.eligible && REASONS[candidate.reason] ? ` (${REASONS[candidate.reason]})` : '';
+            users.append(field(candidate.name + reason, input));
+        }
+        choose.addEventListener('change', () => {
+            state[listKey] = choose.checked ? [] : null;
+            for (const input of users.querySelectorAll('input')) input.checked = false;
+            paint();
+            onChange();
+        });
+        box.append(field(`${chosenText} (otherwise ${everyoneText})`, choose), users);
+        box.repaint = paint;
+        paint();
+        return box;
+    }
+
+    function summary(entry) {
+        const list = document.createElement('dl');
+        list.className = 'jfs-summary';
+        const receivers = (entry.receivesFor || []).map(user =>
+            user.from ? `${user.name} (from ${names(user.from)})` : user.name);
+        for (const [term, value] of [['Owners', names(entry.owners)], ['Viewers', names(entry.viewers)],
+            ['Receives shares for', receivers.join(', ') || 'nobody'], ['Can borrow', names(entry.lendsTo)]]) {
+            const dt = document.createElement('dt');
+            dt.textContent = term;
+            const dd = document.createElement('dd');
+            dd.textContent = value;
+            list.append(dt, dd);
+        }
+        for (const problem of entry.problems || []) {
+            const note = document.createElement('dd');
+            note.className = 'jfs-problem';
+            note.textContent = problem.message;
+            list.append(note);
+        }
+        return list;
+    }
+
+    function renderSettings(me, signal) {
+        const readOnly = me.canEdit === false;
+        const edits = {};
+        let revision = me.revision;
+        let previewTimer = 0;
+        const summaries = {};
+        rows.replaceChildren();
+        empty.hidden = true;
+
+        const controlsRow = document.createElement('li');
+        controlsRow.className = 'jfs-row jfs-setting';
+        const controlsInput = checkbox(me.preferences?.showControls !== false, false);
+        controlsInput.addEventListener('change', async () => {
+            controlsInput.disabled = true;
+            try {
+                const result = await api(SERVER, 'JellyfinShare/Me/Preferences',
+                    { method: 'PUT', json: { showControls: controlsInput.checked }, signal });
+                preferenceCache = { token: sessionToken(SERVER), time: Date.now(),
+                    showControls: result?.showControls !== false };
+                setStatus(controlsInput.checked ? 'The Share and Borrow buttons are shown.'
+                    : 'The Share and Borrow buttons are hidden. Turn them back on here.', 'success');
+            } catch (error) {
+                if (signal.aborted) return;
+                controlsInput.checked = !controlsInput.checked;
+                setStatus(error.message, 'error');
+            } finally {
+                controlsInput.disabled = false;
+            }
+        });
+        controlsRow.append(field('Show the Share and Borrow buttons', controlsInput));
+        rows.append(controlsRow);
+
+        const libraries = Array.isArray(me.libraries) ? me.libraries : [];
+        if (!libraries.length) {
+            empty.hidden = false;
+            empty.textContent = 'You own no library. An administrator chooses library owners.';
+        }
+        if (libraries.length && readOnly) {
+            const note = document.createElement('li');
+            note.className = 'jfs-row jfs-state';
+            note.textContent = 'An administrator manages the settings of your libraries.';
+            rows.append(note);
+        }
+
+        const body = () => ({
+            libraries: Object.fromEntries(Object.entries(edits).map(([id, state]) => [id, {
+                receive: state.receive, lend: state.lend,
+                ...(state.receive && Array.isArray(state.receiveFrom) ? { receiveFrom: state.receiveFrom } : {}),
+                ...(state.lend && Array.isArray(state.lendTo) ? { lendTo: state.lendTo } : {}),
+            }])),
+        });
+        const showSummaries = result => {
+            for (const entry of result?.libraries || []) {
+                summaries[entry.id]?.replaceWith(summaries[entry.id] = summary(entry));
+            }
+        };
+        const changed = () => {
+            save.disabled = false;
+            window.clearTimeout(previewTimer);
+            previewTimer = window.setTimeout(async () => {
+                try {
+                    const result = await api(SERVER, 'JellyfinShare/Me/Libraries/Preview',
+                        { method: 'POST', json: body(), signal });
+                    if (!signal.aborted) showSummaries(result);
+                } catch (error) {
+                    if (!signal.aborted) setStatus(error.message, 'error');
+                }
+            }, 300);
+        };
+
+        for (const entry of libraries) {
+            const setting = entry.setting || {};
+            const state = edits[entry.id] = {
+                receive: setting.receive !== false, receiveFrom: setting.receiveFrom ?? null,
+                lend: setting.lend === true, lendTo: setting.lendTo ?? null,
+            };
+            const section = document.createElement('li');
+            section.className = 'jfs-library';
+            const heading = document.createElement('h3');
+            heading.className = 'jfs-library-name';
+            heading.textContent = entry.name;
+            const badge = document.createElement('span');
+            badge.className = 'jfs-badge';
+            badge.textContent = KIND_LABELS[entry.kind] || entry.kind;
+            heading.append(' ', badge);
+            const receiveFrom = audience(state, 'receive', 'receiveFrom', entry.senders, 'from everyone',
+                'Only from chosen users', readOnly, changed);
+            const lendTo = audience(state, 'lend', 'lendTo', entry.borrowers, 'to everyone who can borrow',
+                'Only to chosen users', readOnly, changed);
+            const receive = checkbox(state.receive, readOnly);
+            receive.addEventListener('change', () => {
+                state.receive = receive.checked;
+                receiveFrom.repaint();
+                changed();
+            });
+            const lend = checkbox(state.lend, readOnly);
+            lend.addEventListener('change', () => {
+                state.lend = lend.checked;
+                lendTo.repaint();
+                changed();
+            });
+            summaries[entry.id] = summary(entry);
+            section.append(heading, field('Receives shares', receive), receiveFrom,
+                field('Lends: users can borrow from it', lend), lendTo, summaries[entry.id]);
+            rows.append(section);
+        }
+
+        const save = document.createElement('button');
+        save.type = 'button';
+        save.className = 'raised button-submit emby-button jfs-save';
+        save.textContent = 'Save';
+        save.disabled = true;
+        save.hidden = readOnly || !libraries.length;
+        save.addEventListener('click', async () => {
+            save.disabled = true;
+            setStatus('Saving…');
+            try {
+                const result = await api(SERVER, 'JellyfinShare/Me/Libraries',
+                    { method: 'PUT', json: { revision, ...body() }, signal });
+                if (signal.aborted) return;
+                revision = result.revision;
+                showSummaries(result);
+                setStatus('Saved.', 'success');
+            } catch (error) {
+                if (signal.aborted) return;
+                save.disabled = false;
+                setStatus(error.code === 'conflict'
+                    ? 'Your library settings changed in the meantime. Close and reopen this window to see them.'
+                    : error.message, 'error');
+            }
+        });
+        const saveRow = document.createElement('li');
+        saveRow.className = 'jfs-save-row';
+        saveRow.append(save);
+        rows.append(saveRow);
+    }
+
+    async function openSettings() {
+        const signal = openDialog('settings', 'Jellyfin Share', 'Search');
+        setStatus('Loading…');
+        try {
+            const me = await api(SERVER, 'JellyfinShare/Me', { signal });
+            if (signal.aborted) return;
+            setStatus('');
+            renderSettings(me, signal);
+        } catch (error) {
+            if (!signal.aborted) setStatus(error.message, 'error');
+        }
+    }
+
+    // Add "Jellyfin Share" to the user's preferences menu, next to Jellyfin's own entries.
+    const MENU_ENTRY = 'jellyfin-share-preferences';
+    function isPreferencesMenu() {
+        const route = new URL(location.hash.slice(1) || location.href, location.href);
+        return /\/mypreferencesmenu(?:\.html)?\/?$/i.test(route.pathname);
+    }
+
+    // Jellyfin 12.4 renders the menu anew on every visit, after the user has loaded, as
+    // #myPreferencesMenuPage > … > .verticalSection (personal entries, then .adminSection and .userSection).
+    function addMenuEntry(attempt = 0) {
+        if (!isPreferencesMenu()) return;
+        const page = document.getElementById('myPreferencesMenuPage');
+        if (page?.querySelector('.lnkJellyfinShare')) return;
+        const section = page?.querySelector('.verticalSection:not(.adminSection):not(.userSection)');
+        const entries = section ? [...section.querySelectorAll('a.listItem-border')] : [];
+        const model = section?.querySelector('.lnkControlsPreferences') || entries[entries.length - 1];
+        if (!model) {
+            if (attempt < 40) window.setTimeout(() => addMenuEntry(attempt + 1), 250);
+            return;
+        }
+        const entry = model.cloneNode(true);
+        entry.className = 'emby-button lnkJellyfinShare listItem-border';
+        entry.id = MENU_ENTRY;
+        entry.setAttribute('href', '#');
+        entry.style.display = 'block';
+        const label = entry.querySelector('.listItemBodyText');
+        if (label) label.textContent = 'Jellyfin Share';
+        const icon = entry.querySelector('.listItemIcon');
+        if (icon) icon.className = 'material-icons listItemIcon listItemIcon-transparent share';
+        // Capture phase, so Jellyfin's link handling never navigates to the cloned entry's page.
+        entry.addEventListener('click', event => {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            openSettings();
+        }, true);
+        model.after(entry);
+    }
+
     let previousRoute;
     let routeCheck = 0;
     function syncRoute() {
@@ -774,17 +1088,21 @@
         control.style.display = 'none';
         borrowControl.style.display = 'none';
         const check = ++routeCheck;
+        if (isPreferencesMenu()) addMenuEntry();
         const item = currentItem();
-        if (!item) {
-            if (isBrowsePage()) {
-                lentLibraries(false).then(libraries => {
-                    if (libraries.length && check === routeCheck) borrowControl.style.display = '';
-                });
+        showControls(false).then(shown => {
+            if (!shown || check !== routeCheck) return;
+            if (!item) {
+                if (isBrowsePage()) {
+                    lentLibraries(false).then(libraries => {
+                        if (libraries.length && check === routeCheck) borrowControl.style.display = '';
+                    });
+                }
+                return;
             }
-            return;
-        }
-        isShareable(item).then(shareable => {
-            if (shareable && check === routeCheck) control.style.display = '';
+            isShareable(item).then(shareable => {
+                if (shareable && check === routeCheck) control.style.display = '';
+            });
         });
     }
 

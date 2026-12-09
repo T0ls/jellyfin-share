@@ -275,6 +275,15 @@ class Directory:
 
 
 SETTING_KEYS = {"owners", "receive", "receiveFrom", "lend", "lendTo"}
+DEFAULT_PREFERENCES = {"showControls": True}
+
+
+def check_preferences(value):
+    """Stored preferences of a user (only values that differ from the defaults), or None if malformed."""
+    if (not isinstance(value, dict) or not set(value) <= set(DEFAULT_PREFERENCES)
+            or not all(isinstance(item, bool) for item in value.values())):
+        return None
+    return value
 SETTINGS_FORMAT = 3  # library settings with explicit owners (plugin API v2, sidecar 3.0.0)
 LEGACY_SETTING_KEYS = {"mode", "userId", "receive", "receiveFrom", "lend", "lendTo"}
 LEGACY_MODES = ("auto", "user", "everyone", "none")
@@ -440,6 +449,7 @@ def build_directory(users, folders, settings):
             "suggestedOwners": regular if setting is None and len(regular) == 1 else [],
             "access": [{**person(user_id), "allLibraries": user_id in everything} for user_id in holders],
             "owners": [person(user_id) for user_id in owners] if library else [],
+            "viewers": [person(user_id) for user_id in regular if user_id not in owners],
             "receivesFor": [], "senders": [], "borrowers": [], "lendsTo": [], "problems": problems,
         })
 
@@ -570,7 +580,7 @@ class ShareService:
 
     def load_state(self):
         if not self.state_file.exists():
-            return {"version": 2, "shares": [], "updates": {},
+            return {"version": 2, "shares": [], "updates": {}, "preferences": {},
                     "libraries": {"format": SETTINGS_FORMAT, "revision": 0, "settings": {}}}
         try:
             state = json.loads(self.state_file.read_text())
@@ -591,6 +601,11 @@ class ShareService:
                         or not isinstance(share.get("borrowed", False), bool)):
                     raise ValueError("invalid share")
             libraries = state.setdefault("libraries", {"revision": 0, "settings": {}})
+            preferences = state.setdefault("preferences", {})
+            if (not isinstance(libraries.get("ownerEditing", True), bool) or not isinstance(preferences, dict)
+                    or any(normalize_id(key) != key or check_preferences(value) != value
+                           for key, value in preferences.items())):
+                raise ValueError("invalid preferences")
             # Settings stored before 3.0.0 have modes. They are converted once Jellyfin has been read.
             check = check_setting if libraries.get("format") == SETTINGS_FORMAT else check_legacy_setting
             if (not isinstance(libraries.get("revision"), int) or not isinstance(libraries.get("settings"), dict)
@@ -720,28 +735,93 @@ class ShareService:
     def library_settings(self):
         return self.libraries_body(self.ready())
 
-    def libraries_body(self, directory):
+    def owner_editing(self):
+        return self.state["libraries"].get("ownerEditing", True)
+
+    def libraries_body(self, directory, owner_editing=None):
         return {"revision": self.state["libraries"]["revision"],
+                "ownerEditing": self.owner_editing() if owner_editing is None else owner_editing,
                 "users": [{"id": user_id, "name": directory.name(user_id)} for user_id in directory.enabled],
                 "libraries": directory.report}
 
-    def preview_library_settings(self, settings):
+    def preview_library_settings(self, settings, owner_editing=None):
         """The libraries as save_library_settings() would leave them, without saving."""
         self.ready()
         with self.lock:
-            return self.libraries_body(build_directory(*self.jellyfin_data, settings))
+            return self.libraries_body(build_directory(*self.jellyfin_data, settings), owner_editing)
 
-    def save_library_settings(self, revision, settings):
+    def save_library_settings(self, revision, settings, owner_editing=None):
         with self.lock:
+            libraries = self.state["libraries"]
+            if revision != libraries["revision"]:
+                raise ApiError(409, "conflict", "The library settings changed in the meantime. Reload and retry")
+            libraries["settings"] = settings
+            if owner_editing is not None:
+                libraries["ownerEditing"] = owner_editing
+            libraries["revision"] += 1
+            self.save()
+            log.info("Library settings changed (revision %d)", libraries["revision"])
+            self.rebuild()
+        return self.library_settings()
+
+    # --- The acting user's own settings (GET /plugin/v2/me and friends) -----------------------------
+
+    def preferences(self, user_id):
+        return {**DEFAULT_PREFERENCES, **self.state["preferences"].get(user_id, {})}
+
+    def save_preferences(self, user_id, changes):
+        with self.lock:
+            stored = {**self.state["preferences"].get(user_id, {}), **changes}
+            stored = {key: value for key, value in stored.items() if value != DEFAULT_PREFERENCES[key]}
+            if stored:
+                self.state["preferences"][user_id] = stored
+            else:
+                self.state["preferences"].pop(user_id, None)
+            self.save()
+            return self.preferences(user_id)
+
+    def me_body(self, user_id, directory):
+        libraries = [{key: value for key, value in entry.items() if key not in ("locations", "access", "suggestedOwners")}
+                     for entry in directory.report
+                     if entry["setting"] is not None and any(owner["id"] == user_id for owner in entry["owners"])]
+        return {"revision": self.state["libraries"]["revision"], "canEdit": self.owner_editing(),
+                "preferences": self.preferences(user_id),
+                "users": [directory.person(user) for user in directory.enabled], "libraries": libraries}
+
+    def merged_settings(self, user_id, changes, directory):
+        """The stored settings with the user's changes to libraries they own. Callers hold the lock."""
+        owned = {library.id for library in directory.owned.get(user_id, ())}
+        settings = dict(self.state["libraries"]["settings"])
+        for library_id, change in changes.items():
+            if library_id not in owned or library_id not in settings:
+                raise ApiError(403, "not_owner", "You can change only the libraries you own")
+            settings[library_id] = check_setting({"owners": settings[library_id]["owners"], **change})
+        return settings
+
+    def preview_my_libraries(self, user_id, changes):
+        directory = self.ready()
+        with self.lock:
+            if not self.owner_editing():
+                raise ApiError(403, "owner_editing_disabled", "An administrator manages your libraries' settings")
+            settings = self.merged_settings(user_id, changes, directory)
+            return self.me_body(user_id, build_directory(*self.jellyfin_data, settings))
+
+    def save_my_libraries(self, user_id, revision, changes):
+        directory = self.ready()
+        with self.lock:
+            if not self.owner_editing():
+                raise ApiError(403, "owner_editing_disabled", "An administrator manages your libraries' settings")
+            settings = self.merged_settings(user_id, changes, directory)
             libraries = self.state["libraries"]
             if revision != libraries["revision"]:
                 raise ApiError(409, "conflict", "The library settings changed in the meantime. Reload and retry")
             libraries["settings"] = settings
             libraries["revision"] += 1
             self.save()
-            log.info("Library settings changed (revision %d)", libraries["revision"])
+            log.info("%s changed the settings of their libraries (revision %d)", directory.name(user_id),
+                     libraries["revision"])
             self.rebuild()
-        return self.library_settings()
+            return self.me_body(user_id, self.directory)
 
     def ready(self):
         directory = self.directory
@@ -1739,6 +1819,30 @@ class LibrarySettings(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     revision: int
     libraries: dict[str, LibrarySetting]
+    ownerEditing: bool | None = None
+
+
+class MyLibrarySetting(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    receive: bool = True
+    receiveFrom: list[str] | None = None
+    lend: bool = False
+    lendTo: list[str] | None = None
+
+
+class MyLibrarySettings(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    revision: int
+    libraries: dict[str, MyLibrarySetting]
+
+
+class MyLibraryPreview(MyLibrarySettings):
+    revision: int | None = None  # accepted for symmetry with PUT, never checked
+
+
+class Preferences(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    showControls: bool | None = None
 
 
 class LibraryPreview(LibrarySettings):
@@ -1808,14 +1912,63 @@ def plugin_libraries(authorization: str | None = Header(default=None)):
 def plugin_save_libraries(body: LibrarySettings, authorization: str | None = Header(default=None)):
     service = app.state.service
     service.check_plugin_token(authorization)
-    return service.save_library_settings(body.revision, library_settings(body))
+    return service.save_library_settings(body.revision, library_settings(body), body.ownerEditing)
 
 
 @app.post(PLUGIN_PREFIX + "/libraries/preview")
 def plugin_preview_libraries(body: LibraryPreview, authorization: str | None = Header(default=None)):
     service = app.state.service
     service.check_plugin_token(authorization)
-    return service.preview_library_settings(library_settings(body))
+    return service.preview_library_settings(library_settings(body), body.ownerEditing)
+
+
+def my_changes(body):
+    changes = {}
+    for key, value in body.libraries.items():
+        library_id = normalize_id(key)
+        change = value.model_dump(exclude_none=True)
+        if library_id is None or library_id in changes or check_setting({"owners": [], **change}) is None:
+            raise ApiError(400, "invalid_request", f"Invalid setting for library {key}. Library and user IDs must "
+                                                   "be Jellyfin IDs, and receiveFrom and lendTo need receive and "
+                                                   "lend")
+        changes[library_id] = change
+    return changes
+
+
+@app.get(PLUGIN_PREFIX + "/me")
+def plugin_me(authorization: str | None = Header(default=None),
+              x_jellyfin_user_id: str | None = Header(default=None)):
+    service, directory, user_id = member_context(authorization, x_jellyfin_user_id)
+    with service.lock:
+        return service.me_body(user_id, directory)
+
+
+@app.put(PLUGIN_PREFIX + "/me/libraries")
+def plugin_save_my_libraries(body: MyLibrarySettings, authorization: str | None = Header(default=None),
+                             x_jellyfin_user_id: str | None = Header(default=None)):
+    service, _, user_id = member_context(authorization, x_jellyfin_user_id)
+    return service.save_my_libraries(user_id, body.revision, my_changes(body))
+
+
+@app.post(PLUGIN_PREFIX + "/me/libraries/preview")
+def plugin_preview_my_libraries(body: MyLibraryPreview, authorization: str | None = Header(default=None),
+                                x_jellyfin_user_id: str | None = Header(default=None)):
+    service, _, user_id = member_context(authorization, x_jellyfin_user_id)
+    return service.preview_my_libraries(user_id, my_changes(body))
+
+
+@app.get(PLUGIN_PREFIX + "/me/preferences")
+def plugin_preferences(authorization: str | None = Header(default=None),
+                       x_jellyfin_user_id: str | None = Header(default=None)):
+    service, _, user_id = member_context(authorization, x_jellyfin_user_id)
+    return service.preferences(user_id)
+
+
+@app.put(PLUGIN_PREFIX + "/me/preferences")
+def plugin_save_preferences(body: Preferences, authorization: str | None = Header(default=None),
+                            x_jellyfin_user_id: str | None = Header(default=None)):
+    service, _, user_id = member_context(authorization, x_jellyfin_user_id)
+    return service.save_preferences(user_id, body.model_dump(exclude_none=True))
 
 
 def library_settings(body):

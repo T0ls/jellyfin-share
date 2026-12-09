@@ -23,13 +23,19 @@ function element(tag) {
             listeners.set(this, map);
         },
         querySelectorAll() { return []; },
+        querySelector() { return null; },
+        cloneNode() { const copy = element(this.tagName); created.push(copy); copy.children = [label(), icon()];
+            copy.querySelector = selector => copy.children.find(child => selector.includes(child.marker)) || null;
+            return copy; },
+        after(node) { this.parent?.children.push(node); },
+        removeAttribute() {},
         getBoundingClientRect() { return { left: 0, right: 0, top: 0, bottom: 0 }; },
         showModal() { this.open = true; },
         close() { this.open = false; },
     };
 }
 async function fire(node, type) {
-    for (const handler of (listeners.get(node) || {})[type] || []) await handler({ target: node });
+    for (const handler of (listeners.get(node) || {})[type] || []) await handler({ target: node, preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() {} });
 }
 function visibleText(node, out = []) {
     if (!node || typeof node !== 'object' || node.hidden) return out;
@@ -39,6 +45,20 @@ function visibleText(node, out = []) {
     return out;
 }
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+function label() { const node = element('div'); node.marker = 'listItemBodyText'; return node; }
+function icon() { const node = element('span'); node.marker = 'listItemIcon'; return node; }
+
+// The preferences menu of Jellyfin 12.4, reduced to what client.js looks for.
+const section = element('div');
+const controlsEntry = element('a');
+controlsEntry.parent = section;
+section.children.push(controlsEntry);
+section.querySelector = selector => selector.includes('lnkControlsPreferences') ? controlsEntry : null;
+section.querySelectorAll = () => [controlsEntry];
+const menuPage = element('div');
+menuPage.querySelector = selector => selector.includes('lnkJellyfinShare')
+    ? section.children.find(child => child.className && child.className.includes('lnkJellyfinShare')) || null
+    : selector.includes('verticalSection') ? section : null;
 
 const B = 'b'.repeat(32), C = 'd'.repeat(32);
 const responses = {
@@ -48,6 +68,15 @@ const responses = {
           viewers: [{ id: B, name: 'Bob' }, { id: C, name: 'Carol' }] },
         { id: C, name: 'Carol', shared: true, borrowed: true, suspended: true, via: { id: B, name: 'Bob' },
           viewers: [{ id: C, name: 'Carol' }] }] }],
+    Me: [200, { revision: 3, canEdit: true, preferences: { showControls: true }, users: [], libraries: [
+        { id: '1'.repeat(32), name: 'Alice Movies', kind: 'movie',
+          setting: { owners: [C], receive: true, lend: true, lendTo: [B] },
+          owners: [{ id: C, name: 'Carol' }], viewers: [{ id: B, name: 'Bob' }],
+          receivesFor: [{ id: C, name: 'Carol', from: null }],
+          senders: [{ id: B, name: 'Bob', eligible: true, reason: null }],
+          borrowers: [{ id: B, name: 'Bob', eligible: false, reason: 'opens_library' }],
+          lendsTo: [], problems: [] }] }],
+    Preferences: [200, { showControls: true }],
     Catalog: [200, { libraries: [{ id: '1'.repeat(32), name: 'Alice Movies', kind: 'movie', owners: [] }] }],
     CatalogPage: [200, { startIndex: 0, total: 2, items: [
         { id: '2'.repeat(32), name: 'Film', year: 2004, kind: 'movie', received: true, borrowed: true,
@@ -59,14 +88,14 @@ const errors = [];
 process.on('unhandledRejection', error => errors.push(String(error && error.stack || error)));
 const document = {
     readyState: 'complete', head: element('head'), body: element('body'),
-    getElementById() { return null; },
+    getElementById(id) { return id === 'myPreferencesMenuPage' ? menuPage : null; },
     createElement(tag) { const node = element(tag); created.push(node); return node; },
     addEventListener() {},
 };
 const item = 'a'.repeat(32);
 const context = {
     document, console, URL, URLSearchParams, AbortController, queueMicrotask, setTimeout, clearTimeout,
-    setInterval: () => 0, addEventListener() {},
+    setInterval: () => 0,
     history: { pushState() {}, replaceState() {} },
     location: { href: `http://jellyfin/web/#/details?id=${item}`, hash: `#/details?id=${item}` },
     localStorage: { getItem() { return null; } },
@@ -74,7 +103,8 @@ const context = {
     fetch: async url => {
         const path = String(url);
         const key = path.includes('/Received/') ? 'Received' : path.includes('/Catalog/') ? 'CatalogPage'
-            : path.includes('/Catalog') ? 'Catalog' : 'Items';
+            : path.includes('/Catalog') ? 'Catalog' : path.includes('/Me/Preferences') ? 'Preferences'
+            : path.includes('/Me') ? 'Me' : 'Items';
         const [status, body] = responses[key];
         return { ok: status < 400, status, json: async () => body };
     },
@@ -84,6 +114,8 @@ const context = {
     },
 };
 context.window = context;
+const windowListeners = {};
+context.addEventListener = (type, handler) => { (windowListeners[type] = windowListeners[type] || []).push(handler); };
 vm.createContext(context);
 vm.runInContext(fs.readFileSync(process.argv[2], 'utf8'), context, { filename: 'client.js' });
 
@@ -103,6 +135,19 @@ vm.runInContext(fs.readFileSync(process.argv[2], 'utf8'), context, { filename: '
     await fire(search, 'input');
     await wait(400);
     result.search = visibleText(dialog);
+    // Open the user's settings from the preferences menu.
+    dialog.close();
+    context.location.href = 'http://jellyfin/web/#/mypreferencesmenu';
+    context.location.hash = '#/mypreferencesmenu';
+    for (const handler of windowListeners.hashchange || []) handler();
+    await wait(50);
+    const entry = section.children.find(child => child.className && child.className.includes('lnkJellyfinShare'));
+    result.menu = entry ? visibleText(entry) : [];
+    if (entry) {
+        await fire(entry, 'click');
+        await wait(50);
+        result.settings = visibleText(dialog);
+    }
     result.errors = errors;
     console.log(JSON.stringify(result));
 })().catch(error => {

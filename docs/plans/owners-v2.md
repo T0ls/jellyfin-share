@@ -45,3 +45,14 @@ someone's library could stop the owner from borrowing.
 - Plugin 0.8.0.0 (its session): v2 paths, settings page with owner checkboxes, unconfigured state and suggestion,
   eligibility lists with reasons. Full e2e green against this sidecar, including suspension and restore, in both
   themes. Released as v0.8.0.0 (plugin commit 17c8961) after a rerun against sidecar v3.0.0.
+
+## User settings (sidecar 3.1.0, plugin 0.9.0.0), decided and released 2026-12-09
+
+- A Jellyfin Share entry in each user's preferences menu (added by client.js to `#myPreferencesMenuPage`'s first
+  `.verticalSection`, after `.lnkControlsPreferences`. Jellyfin 12.4 re-creates the page on every visit, so the
+  client re-adds it on every route change).
+- Owners change receiving and lending (not owners) of the libraries they own, with a live summary (owners,
+  viewers, receives shares for, can borrow) from a preview. The admin can turn this off (`ownerEditing`, default on).
+  Several owners may edit; a stale revision is a conflict.
+- Anyone can hide the Share and Borrow buttons (`showControls`). This only changes the UI: they still receive.
+- The README warns against libraries with several users.

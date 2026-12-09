@@ -34,6 +34,14 @@ def test_dialogs_render_without_errors():
     # Film is Bob's copy, which this user may not remove: only Other has a button.
     assert catalog.count("Return") == 0 and catalog.count("Borrow") == 2  # the title and Other's button
     assert result["search"].count("Borrow") == 2
+    # The preferences menu gets an entry that opens the user's settings.
+    assert result["menu"] == ["Jellyfin Share"]
+    settings = result["settings"]
+    assert "Show the Share and Borrow buttons" in settings and "Alice Movies" in settings
+    assert "Bob (can already open this library)" in settings
+    start = settings.index("Owners")
+    assert settings[start:start + 8] == ["Owners", "Carol", "Viewers", "Bob", "Receives shares for", "Carol",
+                                         "Can borrow", "nobody"]
 
 
 def test_errors_are_reported(tmp_path):
