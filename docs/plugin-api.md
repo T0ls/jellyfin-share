@@ -184,7 +184,7 @@ An error from this route means the user cannot share the item. Hide or disable t
 
 Shares the item with the recipient. Answers `200` with the item state, in the same format as `GET`.
 
-The route is idempotent: sharing an item that is already shared, with an intact destination, succeeds without changes.
+The route is idempotent: sharing an item that is already shared, with an intact destination, succeeds without changes. Since 2.3.1 this holds wherever the recipient's copy is, by a share or a borrow: an item is never linked twice for the same recipient, even after the recipient's receiving library changes. A modified copy answers `409 conflict`.
 
 ### `DELETE /plugin/v1/items/{itemId}/shares/{recipientId}`
 

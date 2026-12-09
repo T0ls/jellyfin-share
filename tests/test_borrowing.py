@@ -310,3 +310,31 @@ def test_borrows_survive_a_restart(lent, client, make_service):
     service = make_service()
     assert service.state["shares"][0]["borrowed"] is True
     assert ok(call(client, "GET", f"/catalog/{ALICE_MOVIES}"))["items"][0]["borrowed"] is True
+
+
+def test_an_item_is_never_linked_twice_for_the_same_user(lent, client, media, tmp_path):
+    service, roots = lent
+    ok(call(client, "PUT", f"/borrows/{FILM}"))
+    # Bob gets a second receiving library that sorts first, so new shares for him would land there.
+    extra = tmp_path / "media" / "bob" / "extra"
+    extra.mkdir()
+    service.fake.add_library("Bob Extra", "movies", [extra], [BOB], 20)
+    service.refresh()
+    assert service.directory.target(BOB, "movies", ALICE).name == "Bob Extra"
+    body = ok(call(client, "PUT", f"/items/{FILM}/shares/{BOB}", user=ALICE))
+    assert body["recipients"] == [{"id": BOB, "name": "Bob", "shared": True, "borrowed": True}]
+    assert len(service.state["shares"]) == 1 and not (extra / "Film").exists()
+    # The same holds between two shares.
+    ok(call(client, "DELETE", f"/borrows/{FILM}"))
+    service.fake.items[OTHER]["ParentId"] = "f" * 32
+    ok(call(client, "PUT", f"/items/{OTHER}/shares/{BOB}", user=ALICE))
+    assert (extra / "Other.mkv").exists()
+    service.fake.folders = [folder for folder in service.fake.folders if folder["Name"] != "Bob Extra"]
+    service.refresh()
+    ok(call(client, "PUT", f"/items/{OTHER}/shares/{BOB}", user=ALICE))
+    assert [share["target"] for share in service.state["shares"]] == [str(extra / "Other.mkv")]
+    # A modified copy is a conflict, not a second link.
+    (extra / "Other.mkv").unlink()
+    write(extra / "Other.mkv", "changed")
+    error(call(client, "PUT", f"/items/{OTHER}/shares/{BOB}", user=ALICE), 409, "conflict")
+    assert len(service.state["shares"]) == 1

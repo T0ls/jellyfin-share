@@ -1147,6 +1147,17 @@ class ShareService:
     def create(self, owner, recipient, kind, source, original, directory, target_library=None, borrowed=False):
         if directory.can_access(recipient, source.parent):
             raise ApiError(400, "invalid_recipient", f"{directory.name(recipient)} can already open this item")
+        # The recipient already has this entry, by a share or a borrow, maybe in a library that no longer
+        # receives it: never link it a second time.
+        for share in list(self.state["shares"]):
+            if share["source"] == str(source) and share["recipient"] == recipient and share["phase"] != "active":
+                self.recover_share(share)
+        for share in self.state["shares"]:
+            if share["source"] == str(source) and share["recipient"] == recipient:
+                if snapshot(Path(share["target"])) == share["snapshot"]:
+                    return
+                raise ApiError(409, "conflict", f"This item is already linked for {directory.name(recipient)}, but "
+                                                "the copy was modified. Restore it or unshare it first")
         if target_library is None:
             target_library = directory.target(recipient, kind, owner)
         if target_library is None:
