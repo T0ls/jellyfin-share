@@ -1,6 +1,6 @@
 // Runs app/static/client.js against a minimal fake DOM and plugin, opens both dialogs, and prints the visible
 // text of each as JSON. It catches runtime errors (such as undeclared names) that `node --check` cannot.
-// Usage: node tests/client_smoke.js <client.js>. Driven by tests/test_client.py.
+// Usage: node tests/client_smoke.js <client.js> [language]. Driven by tests/test_client.py.
 'use strict';
 const fs = require('fs');
 const vm = require('vm');
@@ -88,6 +88,7 @@ const errors = [];
 process.on('unhandledRejection', error => errors.push(String(error && error.stack || error)));
 const document = {
     readyState: 'complete', head: element('head'), body: element('body'),
+    documentElement: { lang: process.argv[3] || 'en-US' },
     getElementById(id) { return id === 'myPreferencesMenuPage' ? menuPage : null; },
     createElement(tag) { const node = element(tag); created.push(node); return node; },
     addEventListener() {},
@@ -117,7 +118,24 @@ context.window = context;
 const windowListeners = {};
 context.addEventListener = (type, handler) => { (windowListeners[type] = windowListeners[type] || []).push(handler); };
 vm.createContext(context);
-vm.runInContext(fs.readFileSync(process.argv[2], 'utf8'), context, { filename: 'client.js' });
+const source = fs.readFileSync(process.argv[2], 'utf8');
+vm.runInContext(source, context, { filename: 'client.js' });
+
+// Each translation against English: keys missing or extra, and {placeholders} that differ.
+function translations() {
+    const block = source.split('// STRINGS start')[1].split('// STRINGS end')[0];
+    const { STRINGS, ERRORS } = vm.runInNewContext(`${block}; ({ STRINGS, ERRORS })`);
+    const holes = text => (text.match(/\{\w+\}/g) || []).sort().join();
+    const compare = (reference, other) => ({
+        missing: Object.keys(reference).filter(key => !(key in other)),
+        extra: Object.keys(other).filter(key => !(key in reference)),
+        placeholders: Object.keys(reference).filter(key => key in other && holes(reference[key]) !== holes(other[key])),
+    });
+    const report = {};
+    for (const [language, strings] of Object.entries(STRINGS)) report[language] = compare(STRINGS.en, strings);
+    for (const [language, errors] of Object.entries(ERRORS)) report[`errors.${language}`] = compare(ERRORS.it, errors);
+    return report;
+}
 
 (async () => {
     const byId = id => created.find(node => node.id === id);
@@ -148,6 +166,7 @@ vm.runInContext(fs.readFileSync(process.argv[2], 'utf8'), context, { filename: '
         await wait(50);
         result.settings = visibleText(dialog);
     }
+    result.translations = translations();
     result.errors = errors;
     console.log(JSON.stringify(result));
 })().catch(error => {

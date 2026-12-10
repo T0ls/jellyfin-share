@@ -118,7 +118,283 @@
         .jfs-dialog-catalog .jfs-poster { width: 4em; height: 6em; }
     `;
 
-    function floatingButton(id, icon, label) {
+    // --- Languages ------------------------------------------------------------------------------
+    // Every language has every key of en (tests/test_client.py checks). {name} placeholders are filled by t().
+    // STRINGS start
+    const STRINGS = {
+        en: {
+            listSeparator: ', ',
+            manageSharing: 'Manage sharing', borrow: 'Borrow', close: 'Close', search: 'Search',
+            searchUsers: 'Search users', searchTitles: 'Search titles', library: 'Library', showMore: 'Show more',
+            loading: 'Loading…', loadingUsers: 'Loading users…', loadingLibraries: 'Loading libraries…',
+            sessionExpired: 'Your Jellyfin session has expired. Sign in again.',
+            unavailable: 'Sharing is temporarily unavailable.',
+            signIn: 'Sign in to Jellyfin to manage sharing.',
+            movie: 'Movie', series: 'Series',
+            seenBy: 'Seen by {names}', alsoSeenBy: 'Also seen by {names}',
+            shared: 'Shared', borrowed: 'Borrowed', notShared: 'Not shared', sharedWithYou: 'Shared with you',
+            pausedVia: "Paused: sees {name}'s copy", seesVia: "Already sees {name}'s copy",
+            noRecipients: 'No other user can receive this item.', noUserMatches: 'No user matches your search.',
+            share: 'Share', unshare: 'Unshare', sharing: 'Sharing…', unsharing: 'Unsharing…',
+            shareWith: 'Share with {name}', unshareWith: 'Unshare with {name}',
+            sharedWith: 'Shared with {name}.', noLongerShared: 'No longer shared with {name}.',
+            borrowedFrom: 'Borrowed from {name}', borrowedFromUnknown: 'Borrowed from another library',
+            sharedBy: 'Shared by {name}', sharedByUnknown: 'Shared by another user',
+            returnRemoves: 'Returning removes it from this library. The original stays.',
+            lockedInLibrary: 'It is in a library. Only the owners of this library can remove it.',
+            lockedCopy: "It is {name}'s copy. Only the owners of this library can remove it.",
+            return: 'Return', returning: 'Returning…', returned: 'Returned',
+            returnedNote: 'Returned. It disappears from your library after the next scan.',
+            inLibraryOf: "In {name}'s library", available: 'Available', borrowing: 'Borrowing…',
+            borrowTitle: 'Borrow {name}', returnTitle: 'Return {name}',
+            borrowedTitle: 'Borrowed {name}. It appears in {library} shortly.',
+            borrowedTitleYourLibrary: 'Borrowed {name}. It appears in your library shortly.',
+            returnedTitle: 'Returned {name}.',
+            noTitleMatches: 'No title matches your search.', nothingToLend: 'This library has nothing to lend.',
+            noLentLibrary: 'No library is lent to you at the moment.',
+            reason_owns_no_library: 'owns no library of this kind',
+            reason_opens_library: 'can already open this library',
+            reason_all_libraries: 'has access to all libraries',
+            reason_no_receiving_library: 'owns no library of this kind that receives',
+            nobody: 'nobody', userWithReason: '{name} ({reason})', receiverFrom: '{name} (from {names})',
+            onlyFromChosen: 'Only from chosen users (otherwise from everyone)',
+            onlyToChosen: 'Only to chosen users (otherwise to everyone who can borrow)',
+            owners: 'Owners', viewers: 'Viewers', receivesFor: 'Receives shares for', canBorrow: 'Can borrow',
+            showButtons: 'Show the Share and Borrow buttons',
+            buttonsShown: 'The Share and Borrow buttons are shown.',
+            buttonsHidden: 'The Share and Borrow buttons are hidden. Turn them back on here.',
+            ownNoLibrary: 'You own no library. An administrator chooses library owners.',
+            adminManages: 'An administrator manages the settings of your libraries.',
+            receivesShares: 'Receives shares', lends: 'Lends: users can borrow from it',
+            save: 'Save', saving: 'Saving…', saved: 'Saved.',
+            settingsConflict: 'Your library settings changed in the meantime. Close and reopen this window to see them.',
+        },
+        it: {
+            listSeparator: ', ',
+            manageSharing: 'Gestisci condivisione', borrow: 'Prendi in prestito', close: 'Chiudi', search: 'Cerca',
+            searchUsers: 'Cerca utenti', searchTitles: 'Cerca titoli', library: 'Libreria', showMore: 'Mostra altri',
+            loading: 'Caricamento…', loadingUsers: 'Caricamento utenti…', loadingLibraries: 'Caricamento librerie…',
+            sessionExpired: 'La sessione di Jellyfin è scaduta. Accedi di nuovo.',
+            unavailable: 'La condivisione non è disponibile al momento.',
+            signIn: 'Accedi a Jellyfin per gestire la condivisione.',
+            movie: 'Film', series: 'Serie',
+            seenBy: 'Visto da {names}', alsoSeenBy: 'Visto anche da {names}',
+            shared: 'Condiviso', borrowed: 'In prestito', notShared: 'Non condiviso', sharedWithYou: 'Condiviso con te',
+            pausedVia: 'In pausa: vede la copia di {name}', seesVia: 'Vede già la copia di {name}',
+            noRecipients: 'Nessun altro utente può ricevere questo elemento.',
+            noUserMatches: 'Nessun utente corrisponde alla ricerca.',
+            share: 'Condividi', unshare: 'Revoca', sharing: 'Condivisione…', unsharing: 'Revoca…',
+            shareWith: 'Condividi con {name}', unshareWith: 'Revoca la condivisione con {name}',
+            sharedWith: 'Condiviso con {name}.', noLongerShared: 'Non più condiviso con {name}.',
+            borrowedFrom: 'In prestito da {name}', borrowedFromUnknown: "In prestito da un'altra libreria",
+            sharedBy: 'Condiviso da {name}', sharedByUnknown: 'Condiviso da un altro utente',
+            returnRemoves: "Restituendolo lo togli da questa libreria. L'originale resta.",
+            lockedInLibrary: 'Si trova in una libreria. Solo i proprietari di questa libreria possono rimuoverlo.',
+            lockedCopy: 'È la copia di {name}. Solo i proprietari di questa libreria possono rimuoverla.',
+            return: 'Restituisci', returning: 'Restituzione…', returned: 'Restituito',
+            returnedNote: 'Restituito. Sparisce dalla tua libreria dopo la prossima scansione.',
+            inLibraryOf: 'Nella libreria di {name}', available: 'Disponibile', borrowing: 'Prestito in corso…',
+            borrowTitle: 'Prendi in prestito {name}', returnTitle: 'Restituisci {name}',
+            borrowedTitle: '{name} preso in prestito. A breve compare in {library}.',
+            borrowedTitleYourLibrary: '{name} preso in prestito. A breve compare nella tua libreria.',
+            returnedTitle: '{name} restituito.',
+            noTitleMatches: 'Nessun titolo corrisponde alla ricerca.',
+            nothingToLend: 'Questa libreria non ha nulla da prestare.',
+            noLentLibrary: 'Al momento non ti viene prestata nessuna libreria.',
+            reason_owns_no_library: 'non possiede librerie di questo tipo',
+            reason_opens_library: 'può già aprire questa libreria',
+            reason_all_libraries: 'ha accesso a tutte le librerie',
+            reason_no_receiving_library: 'non possiede librerie di questo tipo che ricevono',
+            nobody: 'nessuno', userWithReason: '{name} ({reason})', receiverFrom: '{name} (da {names})',
+            onlyFromChosen: 'Solo dagli utenti scelti (altrimenti da tutti)',
+            onlyToChosen: 'Solo agli utenti scelti (altrimenti a tutti quelli che possono prendere in prestito)',
+            owners: 'Proprietari', viewers: 'Utenti con accesso', receivesFor: 'Riceve condivisioni per',
+            canBorrow: 'Possono prendere in prestito',
+            showButtons: 'Mostra i pulsanti di condivisione e prestito',
+            buttonsShown: 'I pulsanti di condivisione e prestito sono visibili.',
+            buttonsHidden: 'I pulsanti di condivisione e prestito sono nascosti. Puoi riattivarli da qui.',
+            ownNoLibrary: 'Non possiedi nessuna libreria. I proprietari delle librerie li sceglie un amministratore.',
+            adminManages: 'Le impostazioni delle tue librerie le gestisce un amministratore.',
+            receivesShares: 'Riceve condivisioni', lends: 'Presta: gli utenti possono prendere in prestito da qui',
+            save: 'Salva', saving: 'Salvataggio…', saved: 'Salvato.',
+            settingsConflict: 'Le impostazioni delle librerie sono cambiate nel frattempo. Chiudi e riapri questa '
+                + 'finestra per vederle.',
+        },
+        es: {
+            listSeparator: ', ',
+            manageSharing: 'Gestionar uso compartido', borrow: 'Tomar prestado', close: 'Cerrar', search: 'Buscar',
+            searchUsers: 'Buscar usuarios', searchTitles: 'Buscar títulos', library: 'Biblioteca',
+            showMore: 'Mostrar más',
+            loading: 'Cargando…', loadingUsers: 'Cargando usuarios…', loadingLibraries: 'Cargando bibliotecas…',
+            sessionExpired: 'Tu sesión de Jellyfin ha caducado. Vuelve a iniciar sesión.',
+            unavailable: 'El uso compartido no está disponible en este momento.',
+            signIn: 'Inicia sesión en Jellyfin para gestionar el uso compartido.',
+            movie: 'Película', series: 'Serie',
+            seenBy: 'Visto por {names}', alsoSeenBy: 'También visto por {names}',
+            shared: 'Compartido', borrowed: 'Prestado', notShared: 'No compartido', sharedWithYou: 'Compartido contigo',
+            pausedVia: 'En pausa: ve la copia de {name}', seesVia: 'Ya ve la copia de {name}',
+            noRecipients: 'Ningún otro usuario puede recibir este elemento.',
+            noUserMatches: 'Ningún usuario coincide con la búsqueda.',
+            share: 'Compartir', unshare: 'Retirar', sharing: 'Compartiendo…', unsharing: 'Retirando…',
+            shareWith: 'Compartir con {name}', unshareWith: 'Dejar de compartir con {name}',
+            sharedWith: 'Compartido con {name}.', noLongerShared: 'Ya no se comparte con {name}.',
+            borrowedFrom: 'Tomado prestado de {name}', borrowedFromUnknown: 'Tomado prestado de otra biblioteca',
+            sharedBy: 'Compartido por {name}', sharedByUnknown: 'Compartido por otro usuario',
+            returnRemoves: 'Al devolverlo se quita de esta biblioteca. El original se conserva.',
+            lockedInLibrary: 'Está en una biblioteca. Solo los propietarios de esta biblioteca pueden quitarlo.',
+            lockedCopy: 'Es la copia de {name}. Solo los propietarios de esta biblioteca pueden quitarla.',
+            return: 'Devolver', returning: 'Devolviendo…', returned: 'Devuelto',
+            returnedNote: 'Devuelto. Desaparece de tu biblioteca tras el próximo escaneo.',
+            inLibraryOf: 'En la biblioteca de {name}', available: 'Disponible', borrowing: 'Tomando prestado…',
+            borrowTitle: 'Tomar prestado {name}', returnTitle: 'Devolver {name}',
+            borrowedTitle: 'Has tomado prestado {name}. Aparecerá en breve en {library}.',
+            borrowedTitleYourLibrary: 'Has tomado prestado {name}. Aparecerá en breve en tu biblioteca.',
+            returnedTitle: 'Has devuelto {name}.',
+            noTitleMatches: 'Ningún título coincide con la búsqueda.',
+            nothingToLend: 'Esta biblioteca no tiene nada que prestar.',
+            noLentLibrary: 'Ahora mismo no tienes ninguna biblioteca prestada.',
+            reason_owns_no_library: 'no es propietario de ninguna biblioteca de este tipo',
+            reason_opens_library: 'ya puede abrir esta biblioteca',
+            reason_all_libraries: 'tiene acceso a todas las bibliotecas',
+            reason_no_receiving_library: 'no es propietario de ninguna biblioteca de este tipo que reciba',
+            nobody: 'nadie', userWithReason: '{name} ({reason})', receiverFrom: '{name} (de {names})',
+            onlyFromChosen: 'Solo de los usuarios elegidos (si no, de todos)',
+            onlyToChosen: 'Solo a los usuarios elegidos (si no, a todos los que pueden tomar prestado)',
+            owners: 'Propietarios', viewers: 'Usuarios con acceso', receivesFor: 'Recibe contenido compartido para',
+            canBorrow: 'Pueden tomar prestado',
+            showButtons: 'Mostrar los botones para compartir y tomar prestado',
+            buttonsShown: 'Los botones para compartir y tomar prestado están visibles.',
+            buttonsHidden: 'Los botones para compartir y tomar prestado están ocultos. Puedes volver a activarlos '
+                + 'aquí.',
+            ownNoLibrary: 'No eres propietario de ninguna biblioteca. Un administrador elige a los propietarios.',
+            adminManages: 'Un administrador gestiona la configuración de tus bibliotecas.',
+            receivesShares: 'Recibe contenido compartido', lends: 'Presta: los usuarios pueden tomar prestado de ella',
+            save: 'Guardar', saving: 'Guardando…', saved: 'Guardado.',
+            settingsConflict: 'La configuración de tus bibliotecas cambió mientras tanto. Cierra y vuelve a abrir '
+                + 'esta ventana para verla.',
+        },
+        'zh-CN': {
+            listSeparator: '、',
+            manageSharing: '管理共享', borrow: '借用', close: '关闭', search: '搜索',
+            searchUsers: '搜索用户', searchTitles: '搜索标题', library: '媒体库', showMore: '显示更多',
+            loading: '正在加载…', loadingUsers: '正在加载用户…', loadingLibraries: '正在加载媒体库…',
+            sessionExpired: 'Jellyfin 会话已过期，请重新登录。',
+            unavailable: '共享功能暂时不可用。',
+            signIn: '请登录 Jellyfin 以管理共享。',
+            movie: '电影', series: '剧集',
+            seenBy: '可见用户：{names}', alsoSeenBy: '{names} 也能看到',
+            shared: '已共享', borrowed: '已借用', notShared: '未共享', sharedWithYou: '与你共享',
+            pausedVia: '已暂停：正在使用 {name} 的副本', seesVia: '已能看到 {name} 的副本',
+            noRecipients: '没有其他用户可以接收此项目。', noUserMatches: '没有匹配的用户。',
+            share: '共享', unshare: '取消共享', sharing: '正在共享…', unsharing: '正在取消…',
+            shareWith: '与 {name} 共享', unshareWith: '取消与 {name} 共享',
+            sharedWith: '已与 {name} 共享。', noLongerShared: '已取消与 {name} 共享。',
+            borrowedFrom: '借自 {name}', borrowedFromUnknown: '借自其他媒体库',
+            sharedBy: '由 {name} 共享', sharedByUnknown: '由其他用户共享',
+            returnRemoves: '归还后会从此媒体库中移除，原始文件保留。',
+            lockedInLibrary: '它位于某个媒体库中，只有该媒体库的所有者可以移除。',
+            lockedCopy: '这是 {name} 的副本，只有此媒体库的所有者可以移除。',
+            return: '归还', returning: '正在归还…', returned: '已归还',
+            returnedNote: '已归还。下次扫描后会从你的媒体库中消失。',
+            inLibraryOf: '在 {name} 的媒体库中', available: '可借用', borrowing: '正在借用…',
+            borrowTitle: '借用 {name}', returnTitle: '归还 {name}',
+            borrowedTitle: '已借用 {name}，稍后会出现在 {library} 中。',
+            borrowedTitleYourLibrary: '已借用 {name}，稍后会出现在你的媒体库中。',
+            returnedTitle: '已归还 {name}。',
+            noTitleMatches: '没有匹配的标题。', nothingToLend: '此媒体库没有可出借的内容。',
+            noLentLibrary: '目前没有向你出借的媒体库。',
+            reason_owns_no_library: '没有此类型的媒体库',
+            reason_opens_library: '已能打开此媒体库',
+            reason_all_libraries: '可访问所有媒体库',
+            reason_no_receiving_library: '没有接收共享的此类型媒体库',
+            nobody: '无', userWithReason: '{name}（{reason}）', receiverFrom: '{name}（来自 {names}）',
+            onlyFromChosen: '仅接收所选用户的共享（否则接收所有人的共享）',
+            onlyToChosen: '仅出借给所选用户（否则出借给所有可借用的用户）',
+            owners: '所有者', viewers: '可访问的用户', receivesFor: '为以下用户接收共享', canBorrow: '可借用的用户',
+            showButtons: '显示共享和借用按钮',
+            buttonsShown: '共享和借用按钮已显示。',
+            buttonsHidden: '共享和借用按钮已隐藏，可在此处重新开启。',
+            ownNoLibrary: '你没有任何媒体库。媒体库所有者由管理员指定。',
+            adminManages: '你的媒体库设置由管理员管理。',
+            receivesShares: '接收共享', lends: '出借：用户可以从中借用',
+            save: '保存', saving: '正在保存…', saved: '已保存。',
+            settingsConflict: '你的媒体库设置已被更改。请关闭并重新打开此窗口查看。',
+        },
+    };
+    // Errors by the plugin API's code. English keeps the sidecar's own message, which names users and libraries;
+    // other languages translate the codes whose messages all mean the same, and show the rest in English.
+    const ERRORS = {
+        it: {
+            not_ready: 'La condivisione non è ancora pronta. Riprova tra poco.',
+            jellyfin_unavailable: 'Jellyfin non risponde. Riprova tra poco.',
+            not_participant: 'Non possiedi nessuna libreria di film o serie, quindi non puoi condividere. I '
+                + 'proprietari delle librerie li sceglie un amministratore.',
+            owner_editing_disabled: 'Le impostazioni delle tue librerie le gestisce un amministratore.',
+            not_owner: 'Solo i proprietari della libreria possono farlo.',
+            unsupported_item: 'Si possono condividere e prendere in prestito solo film e serie TV.',
+            not_lendable: 'Non puoi prendere in prestito questo elemento.',
+            item_unavailable: 'Questo elemento non è disponibile.',
+            original_missing: 'Il file originale non esiste più.',
+            already_visible: "Questo utente vede già l'elemento tramite la copia di un altro utente.",
+            invalid_recipient: "Questo utente non può ricevere l'elemento.",
+            no_target_library: 'Questo utente non ha una libreria di questo tipo che riceve condivisioni da te.',
+            not_shared: 'Questo elemento non è condiviso con questo utente.',
+        },
+        es: {
+            not_ready: 'El uso compartido aún no está listo. Inténtalo de nuevo en un momento.',
+            jellyfin_unavailable: 'Jellyfin no responde. Inténtalo de nuevo en un momento.',
+            not_participant: 'No eres propietario de ninguna biblioteca de películas o series, así que no puedes '
+                + 'compartir. Un administrador elige a los propietarios.',
+            owner_editing_disabled: 'Un administrador gestiona la configuración de tus bibliotecas.',
+            not_owner: 'Solo los propietarios de la biblioteca pueden hacerlo.',
+            unsupported_item: 'Solo se pueden compartir y tomar prestadas películas y series.',
+            not_lendable: 'No puedes tomar prestado este elemento.',
+            item_unavailable: 'Este elemento no está disponible.',
+            original_missing: 'El archivo original ya no existe.',
+            already_visible: 'Este usuario ya ve el elemento a través de la copia de otro usuario.',
+            invalid_recipient: 'Este usuario no puede recibir el elemento.',
+            no_target_library: 'Este usuario no tiene ninguna biblioteca de este tipo que reciba contenido '
+                + 'compartido por ti.',
+            not_shared: 'Este elemento no se comparte con este usuario.',
+        },
+        'zh-CN': {
+            not_ready: '共享功能尚未就绪，请稍后重试。',
+            jellyfin_unavailable: '无法连接 Jellyfin，请稍后重试。',
+            not_participant: '你没有电影或剧集媒体库，因此无法共享。媒体库所有者由管理员指定。',
+            owner_editing_disabled: '你的媒体库设置由管理员管理。',
+            not_owner: '只有媒体库的所有者可以执行此操作。',
+            unsupported_item: '只能共享和借用电影与剧集。',
+            not_lendable: '你无法借用此项目。',
+            item_unavailable: '此项目不可用。',
+            original_missing: '原始文件已不存在。',
+            already_visible: '此用户已通过其他用户的副本看到此项目。',
+            invalid_recipient: '此用户无法接收此项目。',
+            no_target_library: '此用户没有接收你共享内容的此类型媒体库。',
+            not_shared: '此项目未与此用户共享。',
+        },
+    };
+    // STRINGS end
+
+    // Jellyfin Web sets <html lang> to the display language in the user's settings, or the browser's.
+    function detectLanguage() {
+        const chosen = String(document.documentElement?.lang || window.navigator?.language || '').toLowerCase();
+        // Simplified Chinese only: Traditional (zh-tw, zh-hk) falls back to English.
+        if (/^zh(?:$|-(?:cn|sg|hans))/.test(chosen)) return 'zh-CN';
+        const base = chosen.split('-')[0];
+        return base !== 'zh' && STRINGS[base] ? base : 'en';
+    }
+    let lang = detectLanguage();
+
+    function t(key, params = {}) {
+        const text = STRINGS[lang][key] ?? STRINGS.en[key] ?? key;
+        return text.replace(/\{(\w+)\}/g, (match, name) => (name in params ? String(params[name]) : match));
+    }
+
+    function joinNames(values) {
+        return values.join(t('listSeparator'));
+    }
+
+    function floatingButton(id, icon) {
         const button = document.createElement('button');
         button.id = id;
         button.type = 'button';
@@ -128,17 +404,15 @@
         buttonIcon.setAttribute('aria-hidden', 'true');
         const buttonLabel = document.createElement('span');
         buttonLabel.className = 'jfs-control-label';
-        buttonLabel.textContent = label;
-        // The label is hidden until hover, so name the button for screen readers.
-        button.setAttribute('aria-label', label);
+        button.jfsLabel = buttonLabel;
         button.append(buttonIcon, buttonLabel);
         button.style.display = 'none';
         return button;
     }
 
     // Share on item pages, Borrow on the home page and library views. Both sit in the same corner.
-    const control = floatingButton('jellyfin-share-control', 'share', 'Manage sharing');
-    const borrowControl = floatingButton('jellyfin-share-borrow', 'library_add', 'Borrow');
+    const control = floatingButton('jellyfin-share-control', 'share');
+    const borrowControl = floatingButton('jellyfin-share-borrow', 'library_add');
 
     const dialog = document.createElement('dialog');
     dialog.className = 'jfs-dialog';
@@ -150,14 +424,12 @@
     const title = document.createElement('h2');
     title.id = 'jellyfin-share-title';
     title.className = 'jfs-title';
-    title.textContent = 'Manage sharing';
     const subtitle = document.createElement('p');
     subtitle.className = 'jfs-subtitle';
     heading.append(title, subtitle);
     const close = document.createElement('button');
     close.type = 'button';
     close.className = 'jfs-close';
-    close.setAttribute('aria-label', 'Close');
     close.textContent = '×';
     close.addEventListener('click', () => dialog.close());
     header.append(heading, close);
@@ -166,8 +438,6 @@
     const search = document.createElement('input');
     search.type = 'search';
     search.className = 'jfs-search';
-    search.placeholder = 'Search users';
-    search.setAttribute('aria-label', 'Search users');
     search.hidden = true;
     const searchBox = document.createElement('span');
     searchBox.className = 'jfs-search-box';
@@ -177,12 +447,10 @@
     searchBox.append(searchIcon, search);
     const librarySelect = document.createElement('select');
     librarySelect.className = 'jfs-search jfs-select';
-    librarySelect.setAttribute('aria-label', 'Library');
     librarySelect.hidden = true;
     const more = document.createElement('button');
     more.type = 'button';
     more.className = 'raised emby-button jfs-more';
-    more.textContent = 'Show more';
     more.hidden = true;
     const rows = document.createElement('ul');
     rows.className = 'jfs-list';
@@ -205,6 +473,19 @@
         if (event.clientX < box.left || event.clientX > box.right ||
             event.clientY < box.top || event.clientY > box.bottom) dialog.close();
     });
+
+    // Labels set once, refreshed on every route change in case the user switched language.
+    function relabel() {
+        lang = detectLanguage();
+        for (const [button, key] of [[control, 'manageSharing'], [borrowControl, 'borrow']]) {
+            button.jfsLabel.textContent = t(key);
+            // The label is hidden until hover, so name the button for screen readers.
+            button.setAttribute('aria-label', t(key));
+        }
+        close.setAttribute('aria-label', t('close'));
+        librarySelect.setAttribute('aria-label', t('library'));
+        more.textContent = t('showMore');
+    }
 
     function setStatus(text, kind) {
         status.textContent = text;
@@ -311,16 +592,18 @@
     }
 
     function failure(response, payload) {
-        if (response.status === 401) return new Error('Your Jellyfin session has expired. Sign in again.');
+        if (response.status === 401) return new Error(t('sessionExpired'));
+        const translated = ERRORS[lang]?.[payload?.code];
+        if (translated) return new Error(translated);
         const message = typeof payload?.message === 'string' ? payload.message : payload?.detail;
-        return new Error(typeof message === 'string' && message ? message : 'Sharing is temporarily unavailable.');
+        return new Error(typeof message === 'string' && message ? message : t('unavailable'));
     }
 
     // Calls a plugin route. Errors carry the HTTP status and the plugin's code, if any.
     async function api(item, path, { method = 'GET', params, json, signal } = {}) {
         const token = sessionToken(item);
         // Tokens are placed in a quoted header value, so they must be plain.
-        if (!token || !/^[A-Za-z0-9._~+/=-]+$/.test(token)) throw new Error('Sign in to Jellyfin to manage sharing.');
+        if (!token || !/^[A-Za-z0-9._~+/=-]+$/.test(token)) throw new Error(t('signIn'));
         const url = pluginUrl(item, path);
         for (const [name, value] of Object.entries(params || {})) url.searchParams.set(name, value);
         const headers = { Authorization: `MediaBrowser Token="${token}"` };
@@ -343,7 +626,7 @@
         const path = `JellyfinShare/Items/${encodeURIComponent(item.id)}` +
             (change ? `/Shares/${encodeURIComponent(change.recipient.id)}` : '');
         const payload = await api(item, path, { method: change ? (change.share ? 'PUT' : 'DELETE') : 'GET', signal });
-        if (!Array.isArray(payload?.recipients)) throw new Error('Sharing is temporarily unavailable.');
+        if (!Array.isArray(payload?.recipients)) throw new Error(t('unavailable'));
         return payload;
     }
 
@@ -351,8 +634,6 @@
     dialog.addEventListener('close', () => {
         if (!dialog.open) controller?.abort();
     });
-
-    const KIND_LABELS = { movie: 'Movie', series: 'Series' };
 
     function avatar(recipient, item) {
         const box = document.createElement('span');
@@ -375,11 +656,10 @@
 
     function describe(item, result) {
         subtitle.replaceChildren();
-        const kind = KIND_LABELS[result.kind];
-        if (kind) {
+        if (result.kind === 'movie' || result.kind === 'series') {
             const badge = document.createElement('span');
             badge.className = 'jfs-badge';
-            badge.textContent = kind;
+            badge.textContent = t(result.kind);
             subtitle.append(badge);
         }
         const client = window.ApiClient;
@@ -403,7 +683,7 @@
         stack.className = 'jfs-stack';
         stack.tabIndex = viewers.length > 1 ? 0 : -1;
         stack.setAttribute('role', 'img');
-        stack.setAttribute('aria-label', `Seen by ${viewers.map(viewer => viewer.name).join(', ')}`);
+        stack.setAttribute('aria-label', t('seenBy', { names: joinNames(viewers.map(viewer => viewer.name)) }));
         viewers.forEach((viewer, index) => {
             const face = avatar(viewer, item);
             face.title = viewer.name;
@@ -420,20 +700,18 @@
         if (recipient.shared && !recipient.suspended) {
             const badge = document.createElement('span');
             badge.className = 'jfs-badge jfs-badge-shared';
-            badge.textContent = recipient.borrowed ? 'Borrowed' : 'Shared';
+            badge.textContent = t(recipient.borrowed ? 'borrowed' : 'shared');
             state.append(badge);
         } else if (recipient.via) {
-            state.textContent = recipient.suspended
-                ? `Paused: sees ${recipient.via.name}'s copy`
-                : `Already sees ${recipient.via.name}'s copy`;
+            state.textContent = t(recipient.suspended ? 'pausedVia' : 'seesVia', { name: recipient.via.name });
         } else {
-            state.textContent = 'Not shared';
+            state.textContent = t('notShared');
         }
         const others = (recipient.viewers || []).filter(viewer => viewer.id !== recipient.id);
         if (others.length) {
             const also = document.createElement('span');
             also.className = 'jfs-also';
-            also.textContent = `Also seen by ${others.map(viewer => viewer.name).join(', ')}`;
+            also.textContent = t('alsoSeenBy', { names: joinNames(others.map(viewer => viewer.name)) });
             state.append(also);
         }
         return state;
@@ -444,7 +722,7 @@
         rows.replaceChildren();
         search.hidden = recipients.length < 7;
         empty.hidden = recipients.length > 0;
-        empty.textContent = 'No other user can receive this item.';
+        empty.textContent = t('noRecipients');
         for (const recipient of recipients) {
             const row = document.createElement('li');
             row.className = 'jfs-row';
@@ -461,13 +739,14 @@
             if (recipient.shared || !recipient.via) {
                 const button = document.createElement('button');
                 button.type = 'button';
-                const verb = recipient.shared ? 'Unshare' : 'Share';
+                const verb = t(recipient.shared ? 'unshare' : 'share');
                 button.className = `raised emby-button jfs-action${recipient.shared ? '' : ' button-submit'}`;
                 button.textContent = verb;
-                button.setAttribute('aria-label', `${verb} with ${recipient.name}`);
+                button.setAttribute('aria-label', t(recipient.shared ? 'unshareWith' : 'shareWith',
+                    { name: recipient.name }));
                 button.addEventListener('click', async () => {
                     for (const other of rows.querySelectorAll('.jfs-action')) other.disabled = true;
-                    button.textContent = recipient.shared ? 'Unsharing…' : 'Sharing…';
+                    button.textContent = t(recipient.shared ? 'unsharing' : 'sharing');
                     setStatus('');
                     try {
                         const result = await request(item, signal, { recipient, share: !recipient.shared });
@@ -475,8 +754,8 @@
                         // A change can pause or restore other users' copies, so redraw every row.
                         renderRecipients(item, result.recipients, signal);
                         const updated = result.recipients.find(other => other.id === recipient.id);
-                        setStatus(updated?.shared ? `Shared with ${recipient.name}.`
-                            : `No longer shared with ${recipient.name}.`, 'success');
+                        setStatus(t(updated?.shared ? 'sharedWith' : 'noLongerShared', { name: recipient.name }),
+                            'success');
                     } catch (error) {
                         if (signal.aborted) return;
                         setStatus(error.message, 'error');
@@ -504,7 +783,7 @@
             if (!row.hidden) shown++;
         }
         empty.hidden = shown > 0;
-        empty.textContent = 'No user matches your search.';
+        empty.textContent = t('noUserMatches');
     });
 
     function openDialog(newMode, heading, searchLabel) {
@@ -530,7 +809,7 @@
 
     // An item the user received, by a share or a borrow: offer to return it instead of sharing it.
     function renderReceived(item, received, signal) {
-        title.textContent = received.borrowed ? 'Borrowed' : 'Shared with you';
+        title.textContent = t(received.borrowed ? 'borrowed' : 'sharedWithYou');
         describe(item, received);
         setStatus('');
         const row = document.createElement('li');
@@ -540,33 +819,32 @@
         const name = document.createElement('span');
         name.className = 'jfs-name';
         const origin = received.borrowed ? received.library?.name : received.from?.name;
-        name.textContent = received.borrowed ? `Borrowed from ${origin || 'another library'}`
-            : `Shared by ${origin || 'another user'}`;
+        name.textContent = received.borrowed
+            ? (origin ? t('borrowedFrom', { name: origin }) : t('borrowedFromUnknown'))
+            : (origin ? t('sharedBy', { name: origin }) : t('sharedByUnknown'));
         const state = document.createElement('span');
         state.className = 'jfs-state';
         const mine = received.by?.id === currentUserId();
-        state.textContent = received.canReturn
-            ? 'Returning removes it from this library. The original stays.'
-            : `It is ${mine || !received.by ? 'in a library' : `${received.by.name}'s copy`}. Only the owners of `
-              + 'this library can remove it.';
+        state.textContent = received.canReturn ? t('returnRemoves')
+            : mine || !received.by ? t('lockedInLibrary') : t('lockedCopy', { name: received.by.name });
         who.append(name, state);
         const button = document.createElement('button');
         button.type = 'button';
         button.className = 'raised emby-button jfs-action';
-        button.textContent = 'Return';
+        button.textContent = t('return');
         button.addEventListener('click', async () => {
             button.disabled = true;
-            button.textContent = 'Returning…';
+            button.textContent = t('returning');
             setStatus('');
             try {
                 await api(item, `JellyfinShare/Received/${encodeURIComponent(item.id)}`, { method: 'DELETE', signal });
                 if (signal.aborted) return;
-                button.textContent = 'Returned';
-                setStatus('Returned. It disappears from your library after the next scan.', 'success');
+                button.textContent = t('returned');
+                setStatus(t('returnedNote'), 'success');
             } catch (error) {
                 if (signal.aborted) return;
                 button.disabled = false;
-                button.textContent = 'Return';
+                button.textContent = t('return');
                 setStatus(error.message, 'error');
             }
         });
@@ -578,8 +856,8 @@
     control.addEventListener('click', async () => {
         const item = currentItem();
         if (!item) return;
-        const signal = openDialog('share', 'Manage sharing', 'Search users');
-        setStatus('Loading users…');
+        const signal = openDialog('share', t('manageSharing'), t('searchUsers'));
+        setStatus(t('loadingUsers'));
         try {
             const received = await api(item, `JellyfinShare/Received/${encodeURIComponent(item.id)}`, { signal })
                 .catch(() => null); // not_received, an older plugin or sidecar: offer sharing.
@@ -658,20 +936,20 @@
             state.replaceChildren();
             if (entry.received && entry.via) {
                 // Another user's copy, in a library this user can open: nothing to borrow or return.
-                state.textContent = `In ${entry.via.name}'s library`;
+                state.textContent = t('inLibraryOf', { name: entry.via.name });
             } else if (entry.received) {
                 const badge = document.createElement('span');
                 badge.className = 'jfs-badge jfs-badge-shared';
-                badge.textContent = entry.borrowed ? 'Borrowed' : 'Shared with you';
+                badge.textContent = t(entry.borrowed ? 'borrowed' : 'sharedWithYou');
                 state.append(badge);
             } else {
-                state.textContent = 'Available';
+                state.textContent = t('available');
             }
             button.hidden = entry.received && !entry.canReturn;
             button.className = `raised emby-button jfs-action${entry.received ? '' : ' button-submit'}`;
-            button.textContent = busy ? (entry.received ? 'Returning…' : 'Borrowing…')
-                : (entry.received ? 'Return' : 'Borrow');
-            button.setAttribute('aria-label', `${entry.received ? 'Return' : 'Borrow'} ${entry.name}`);
+            button.textContent = t(busy ? (entry.received ? 'returning' : 'borrowing')
+                : (entry.received ? 'return' : 'borrow'));
+            button.setAttribute('aria-label', t(entry.received ? 'returnTitle' : 'borrowTitle', { name: entry.name }));
         };
         paint(false);
         button.addEventListener('click', async () => {
@@ -686,9 +964,9 @@
                 entry.borrowed = result?.borrowed === true;
                 entry.via = result?.via || null;
                 entry.canReturn = result?.canReturn === true;
-                setStatus(entry.received
-                    ? `Borrowed ${entry.name}. It appears in ${result.library?.name || 'your library'} shortly.`
-                    : `Returned ${entry.name}.`, 'success');
+                setStatus(!entry.received ? t('returnedTitle', { name: entry.name })
+                    : result.library?.name ? t('borrowedTitle', { name: entry.name, library: result.library.name })
+                        : t('borrowedTitleYourLibrary', { name: entry.name }), 'success');
             } catch (error) {
                 if (!signal.aborted) setStatus(error.message, 'error');
             } finally {
@@ -713,7 +991,7 @@
         const query = search.value.trim();
         more.hidden = true;
         empty.hidden = true;
-        setStatus('Loading…');
+        setStatus(t('loading'));
         try {
             const page = await api(SERVER, `JellyfinShare/Catalog/${encodeURIComponent(library.id)}`, {
                 params: { startIndex: catalog.start, limit: CATALOG_PAGE, ...(query ? { search: query } : {}) },
@@ -729,7 +1007,7 @@
             catalog.start = (Number.isInteger(page?.startIndex) ? page.startIndex : catalog.start) + CATALOG_PAGE;
             more.hidden = !Number.isInteger(page?.total) || catalog.start >= page.total;
             empty.hidden = rows.children.length > 0;
-            empty.textContent = query ? 'No title matches your search.' : 'This library has nothing to lend.';
+            empty.textContent = t(query ? 'noTitleMatches' : 'nothingToLend');
             setStatus('');
         } catch (error) {
             if (!signal.aborted && !dialogSignal.aborted) setStatus(error.message, 'error');
@@ -754,19 +1032,19 @@
     });
 
     borrowControl.addEventListener('click', async () => {
-        const signal = openDialog('catalog', 'Borrow', 'Search titles');
-        setStatus('Loading libraries…');
+        const signal = openDialog('catalog', t('borrow'), t('searchTitles'));
+        setStatus(t('loadingLibraries'));
         const libraries = await lentLibraries(true);
         if (signal.aborted) return;
         if (!libraries.length) {
-            setStatus('No library is lent to you at the moment.');
+            setStatus(t('noLentLibrary'));
             borrowControl.style.display = 'none';
             return;
         }
         librarySelect.replaceChildren(...libraries.map(library => {
             const option = document.createElement('option');
             option.value = library.id;
-            const owners = Array.isArray(library.owners) ? library.owners.map(owner => owner.name).join(', ') : '';
+            const owners = Array.isArray(library.owners) ? joinNames(library.owners.map(owner => owner.name)) : '';
             option.textContent = owners ? `${library.name} (${owners})` : library.name;
             return option;
         }));
@@ -785,12 +1063,7 @@
 
     // --- The user's own settings (Profile → Settings → Jellyfin Share) -------------------------------
 
-    const REASONS = {
-        owns_no_library: 'owns no library of this kind',
-        opens_library: 'can already open this library',
-        all_libraries: 'has access to all libraries',
-        no_receiving_library: 'owns no library of this kind that receives',
-    };
+    const REASONS = new Set(['owns_no_library', 'opens_library', 'all_libraries', 'no_receiving_library']);
     let preferenceCache = { token: null, time: 0, showControls: true };
 
     // Whether to show the Share and Borrow buttons. Older plugins and sidecars have no preference: show them.
@@ -812,7 +1085,7 @@
     }
 
     function names(people) {
-        return Array.isArray(people) && people.length ? people.map(person => person.name).join(', ') : 'nobody';
+        return Array.isArray(people) && people.length ? joinNames(people.map(person => person.name)) : t('nobody');
     }
 
     function field(labelText, control) {
@@ -833,7 +1106,7 @@
     }
 
     // "Everyone" or a list of chosen users, each disabled with the reason when they cannot take part.
-    function audience(state, enabledKey, listKey, candidates, everyoneText, chosenText, readOnly, onChange) {
+    function audience(state, enabledKey, listKey, candidates, chosenText, readOnly, onChange) {
         const box = document.createElement('div');
         box.className = 'jfs-audience';
         const choose = checkbox(Array.isArray(state[listKey]), readOnly || !state[enabledKey]);
@@ -852,8 +1125,9 @@
                 state[listKey] = [...list];
                 onChange();
             });
-            const reason = !candidate.eligible && REASONS[candidate.reason] ? ` (${REASONS[candidate.reason]})` : '';
-            users.append(field(candidate.name + reason, input));
+            users.append(field(!candidate.eligible && REASONS.has(candidate.reason)
+                ? t('userWithReason', { name: candidate.name, reason: t(`reason_${candidate.reason}`) })
+                : candidate.name, input));
         }
         choose.addEventListener('change', () => {
             state[listKey] = choose.checked ? [] : null;
@@ -861,7 +1135,7 @@
             paint();
             onChange();
         });
-        box.append(field(`${chosenText} (otherwise ${everyoneText})`, choose), users);
+        box.append(field(chosenText, choose), users);
         box.repaint = paint;
         paint();
         return box;
@@ -871,9 +1145,9 @@
         const list = document.createElement('dl');
         list.className = 'jfs-summary';
         const receivers = (entry.receivesFor || []).map(user =>
-            user.from ? `${user.name} (from ${names(user.from)})` : user.name);
-        for (const [term, value] of [['Owners', names(entry.owners)], ['Viewers', names(entry.viewers)],
-            ['Receives shares for', receivers.join(', ') || 'nobody'], ['Can borrow', names(entry.lendsTo)]]) {
+            user.from ? t('receiverFrom', { name: user.name, names: names(user.from) }) : user.name);
+        for (const [term, value] of [[t('owners'), names(entry.owners)], [t('viewers'), names(entry.viewers)],
+            [t('receivesFor'), joinNames(receivers) || t('nobody')], [t('canBorrow'), names(entry.lendsTo)]]) {
             const dt = document.createElement('dt');
             dt.textContent = term;
             const dd = document.createElement('dd');
@@ -908,8 +1182,7 @@
                     { method: 'PUT', json: { showControls: controlsInput.checked }, signal });
                 preferenceCache = { token: sessionToken(SERVER), time: Date.now(),
                     showControls: result?.showControls !== false };
-                setStatus(controlsInput.checked ? 'The Share and Borrow buttons are shown.'
-                    : 'The Share and Borrow buttons are hidden. Turn them back on here.', 'success');
+                setStatus(t(controlsInput.checked ? 'buttonsShown' : 'buttonsHidden'), 'success');
             } catch (error) {
                 if (signal.aborted) return;
                 controlsInput.checked = !controlsInput.checked;
@@ -918,18 +1191,18 @@
                 controlsInput.disabled = false;
             }
         });
-        controlsRow.append(field('Show the Share and Borrow buttons', controlsInput));
+        controlsRow.append(field(t('showButtons'), controlsInput));
         rows.append(controlsRow);
 
         const libraries = Array.isArray(me.libraries) ? me.libraries : [];
         if (!libraries.length) {
             empty.hidden = false;
-            empty.textContent = 'You own no library. An administrator chooses library owners.';
+            empty.textContent = t('ownNoLibrary');
         }
         if (libraries.length && readOnly) {
             const note = document.createElement('li');
             note.className = 'jfs-row jfs-state';
-            note.textContent = 'An administrator manages the settings of your libraries.';
+            note.textContent = t('adminManages');
             rows.append(note);
         }
 
@@ -972,12 +1245,11 @@
             heading.textContent = entry.name;
             const badge = document.createElement('span');
             badge.className = 'jfs-badge';
-            badge.textContent = KIND_LABELS[entry.kind] || entry.kind;
+            badge.textContent = entry.kind === 'movie' || entry.kind === 'series' ? t(entry.kind) : entry.kind;
             heading.append(' ', badge);
-            const receiveFrom = audience(state, 'receive', 'receiveFrom', entry.senders, 'from everyone',
-                'Only from chosen users', readOnly, changed);
-            const lendTo = audience(state, 'lend', 'lendTo', entry.borrowers, 'to everyone who can borrow',
-                'Only to chosen users', readOnly, changed);
+            const receiveFrom = audience(state, 'receive', 'receiveFrom', entry.senders, t('onlyFromChosen'),
+                readOnly, changed);
+            const lendTo = audience(state, 'lend', 'lendTo', entry.borrowers, t('onlyToChosen'), readOnly, changed);
             const receive = checkbox(state.receive, readOnly);
             receive.addEventListener('change', () => {
                 state.receive = receive.checked;
@@ -991,33 +1263,31 @@
                 changed();
             });
             summaries[entry.id] = summary(entry);
-            section.append(heading, field('Receives shares', receive), receiveFrom,
-                field('Lends: users can borrow from it', lend), lendTo, summaries[entry.id]);
+            section.append(heading, field(t('receivesShares'), receive), receiveFrom,
+                field(t('lends'), lend), lendTo, summaries[entry.id]);
             rows.append(section);
         }
 
         const save = document.createElement('button');
         save.type = 'button';
         save.className = 'raised button-submit emby-button jfs-save';
-        save.textContent = 'Save';
+        save.textContent = t('save');
         save.disabled = true;
         save.hidden = readOnly || !libraries.length;
         save.addEventListener('click', async () => {
             save.disabled = true;
-            setStatus('Saving…');
+            setStatus(t('saving'));
             try {
                 const result = await api(SERVER, 'JellyfinShare/Me/Libraries',
                     { method: 'PUT', json: { revision, ...body() }, signal });
                 if (signal.aborted) return;
                 revision = result.revision;
                 showSummaries(result);
-                setStatus('Saved.', 'success');
+                setStatus(t('saved'), 'success');
             } catch (error) {
                 if (signal.aborted) return;
                 save.disabled = false;
-                setStatus(error.code === 'conflict'
-                    ? 'Your library settings changed in the meantime. Close and reopen this window to see them.'
-                    : error.message, 'error');
+                setStatus(error.code === 'conflict' ? t('settingsConflict') : error.message, 'error');
             }
         });
         const saveRow = document.createElement('li');
@@ -1027,8 +1297,8 @@
     }
 
     async function openSettings() {
-        const signal = openDialog('settings', 'Jellyfin Share', 'Search');
-        setStatus('Loading…');
+        const signal = openDialog('settings', 'Jellyfin Share', t('search'));
+        setStatus(t('loading'));
         try {
             const me = await api(SERVER, 'JellyfinShare/Me', { signal });
             if (signal.aborted) return;
@@ -1083,6 +1353,7 @@
         const current = location.href;
         if (current === previousRoute) return;
         previousRoute = current;
+        relabel();
         controller?.abort();
         if (dialog.open) dialog.close();
         control.style.display = 'none';

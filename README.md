@@ -268,6 +268,8 @@ Your own settings are under your profile, **Settings → Jellyfin Share**: wheth
 
 Sharing is managed from Jellyfin Web in a browser. Recipients can watch shared items in any Jellyfin app.
 
+The controls follow the display language set in Jellyfin: English, Italian, Spanish, or Simplified Chinese, with English for any other language. Some detailed error messages, such as those about library layout or the filesystem, stay in English. The plugin's administrator settings are in English. Corrections and new languages are welcome: the translations are in `app/static/client.js`.
+
 ## Upgrading from 2.x
 
 Version 3 uses plugin API v2: update the plugin to 0.8.0.0 or later together with jellyfin-share. Plugin 0.8.0.0 does not work with jellyfin-share 2.x (its connection test asks you to update jellyfin-share, and sharing is hidden), so stay on plugin 0.7.0.0 until you update both.
