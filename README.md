@@ -50,7 +50,7 @@ services:
       - /srv/media:/media:ro
 
   jellyfin-share:
-    image: t01s/jellyfin-share:3.1.0
+    image: t01s/jellyfin-share:3.2.0
     user: "1000:1000"
     restart: unless-stopped
     depends_on:
