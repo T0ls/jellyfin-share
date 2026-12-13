@@ -22,7 +22,7 @@
         @media (prefers-reduced-motion: reduce) {
             .jfs-control, .jfs-control .jfs-control-label { transition: none; }
         }
-        .jfs-dialog { padding: 0; width: min(92vw, 28rem); max-height: 80vh; overflow: hidden; margin: 10vh auto auto;
+        .jfs-dialog { padding: 0; width: min(94vw, 44rem); max-height: 88vh; overflow: hidden; margin: 6vh auto auto;
             border: 1px solid rgba(128, 128, 128, 0.35); border-radius: 0.5em;
             box-shadow: 0 0.5em 2em rgba(0, 0, 0, 0.5); }
         .jfs-dialog[open] { display: flex; flex-direction: column; }
@@ -96,9 +96,6 @@
         .jfs-select { appearance: auto; }
         .jfs-select option { color: #000; }
         .jfs-more { display: block; margin: 0.8em auto 0; }
-        /* The catalog is larger than the share dialog, so posters are recognisable. */
-        .jfs-dialog.jfs-dialog-catalog, .jfs-dialog.jfs-dialog-settings {
-            width: min(94vw, 44rem); max-height: 88vh; margin-top: 6vh; }
         .jfs-field { display: flex; align-items: center; gap: 0.6em; margin: 0.45em 0; cursor: pointer; }
         .jfs-field input { flex: none; width: 1.1em; height: 1.1em; margin: 0; accent-color: #00a4dc; }
         .jfs-field:has(input:disabled) { cursor: default; opacity: 0.6; }
@@ -791,7 +788,6 @@
         controller = new AbortController();
         mode = newMode;
         dialog.classList.toggle('jfs-dialog-catalog', mode === 'catalog');
-        dialog.classList.toggle('jfs-dialog-settings', mode === 'settings');
         title.textContent = heading;
         search.placeholder = searchLabel;
         search.setAttribute('aria-label', searchLabel);
