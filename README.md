@@ -19,7 +19,10 @@ Each user keeps their own library. From a movie or series page, the library’s 
 
 The image runs on `linux/amd64` and `linux/arm64`, next to Jellyfin.
 
-<!-- Screenshots go here: the Manage sharing dialog and the Borrow catalog, from images/. -->
+<p align="center">
+  <img alt="The Manage sharing dialog on a movie page" src="https://raw.githubusercontent.com/T0ls/jellyfin-share/master/images/manage-sharing.png" width="49%">
+  <img alt="The Borrow catalog of a library lent to the user" src="https://raw.githubusercontent.com/T0ls/jellyfin-share/master/images/borrow-catalog.png" width="49%">
+</p>
 
 ## Features
 
