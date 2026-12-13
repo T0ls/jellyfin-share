@@ -2,6 +2,8 @@
 
 Share individual movies and TV series between users’ libraries in Jellyfin.
 
+Jellyfin can only give a user access to a whole library. jellyfin-share lets you share one movie or series with another user, without giving them the rest of your library.
+
 <p align="center">
   <img src="https://img.shields.io/github/last-commit/T0ls/jellyfin-share/master?logo=semantic-release&logoColor=white&label=Last%20Updated&labelColor=black&color=AA5CC3&cacheSeconds=3600" alt="Last Updated">
   <img src="https://img.shields.io/github/v/release/T0ls/jellyfin-share?logo=github&label=Release&labelColor=black&color=00A4DC&cacheSeconds=3600" alt="Latest Release">
@@ -16,6 +18,18 @@ Share individual movies and TV series between users’ libraries in Jellyfin.
 Each user keeps their own library. From a movie or series page, the library’s owner selects **Manage sharing** and shares it with another user. jellyfin-share places a filesystem link to the item in the recipient’s library and tells Jellyfin to pick it up, so the recipient plays it from their own library, in any Jellyfin app. Unsharing removes the link. Opening a season or an episode shares the whole series.
 
 The image runs on `linux/amd64` and `linux/arm64`, next to Jellyfin.
+
+<!-- Screenshots go here: the Manage sharing dialog and the Borrow catalog, from images/. -->
+
+## Features
+
+- **Share one title at a time**: from a movie or series page, share it with a user or unshare it, in one click.
+- **Plays everywhere**: shared items sit in the recipient’s own library, so they play in any Jellyfin app.
+- **Borrowing**: administrators can let a library lend, so other users browse it and borrow titles themselves, then return them.
+- **No copies**: shares are hardlinks or symlinks, so they take no extra disk space.
+- **Owners and viewers**: administrators choose who owns each library; owners choose who their libraries receive from and lend to.
+- **Safe for your files**: Jellyfin can keep media read-only, the container runs read-only with no capabilities, and deleting a shared item never deletes the owner’s files.
+- **In your language**: English, Italian, Spanish, and Simplified Chinese.
 
 ## How it works
 
