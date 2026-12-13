@@ -5,6 +5,8 @@ import os
 
 import pytest
 
+from app import main
+
 from conftest import ALICE, BOB, owned_by
 from test_borrowing import (ALICE_MOVIES, BOB_MOVIES, COPY, FILM, call, client, error, lent, library,  # noqa: F401
                             libraries, ok, save)
@@ -156,3 +158,80 @@ def test_audit_logs_copies_that_break_the_rules(lent, client, caplog):
     assert 'is in "Bob Movies", which Bob does not own' in caplog.text
     assert "Bob sees Film more than once" in caplog.text
     assert f"The symlink {roots['bob']['movies'] / 'Other.mkv'} was not created by the sharing service" in caplog.text
+
+
+# --- Deleted users (POST /users/{id}/deleted) ----------------------------------------------------
+
+def report_deleted(client, user_id):
+    response = call(client, "POST", f"/users/{user_id}/deleted", user=None)
+    assert response.status_code == 202, response.text
+    assert response.json() == {"accepted": True}
+
+
+def test_a_deleted_users_copy_nobody_else_sees_is_removed_after_the_next_read(carol, client):
+    service, roots, folder, _ = carol
+    ok(call(client, "PUT", f"/borrows/{FILM}", user=CAROL))
+    assert (folder / "Film").exists()
+    del service.fake.users[CAROL]
+    report_deleted(client, CAROL)
+    service.clean_deleted_users()  # no read since the report: nothing happens yet
+    assert (folder / "Film").exists()
+    service.refresh()
+    service.clean_deleted_users()
+    assert not (folder / "Film").exists() and service.state["shares"] == []
+    assert (roots["alice"]["movies"] / "Film" / "Film.mkv").exists()
+
+
+def test_a_deleted_users_copy_others_see_is_kept_and_named(carol, client):
+    service, roots, _, _ = carol
+    ok(call(client, "PUT", f"/borrows/{FILM}"))
+    del service.fake.users[BOB]
+    report_deleted(client, BOB.upper())
+    service.refresh()
+    service.clean_deleted_users()
+    assert (roots["bob"]["movies"] / "Film").exists()  # Carol still views Bob Movies
+    body = ok(call(client, "GET", f"/items/{FILM}", user=ALICE))
+    assert row(body, BOB) | {"viewers": None} == {
+        "id": BOB, "name": f"deleted user {BOB}", "deleted": True, "shared": True, "borrowed": True,
+        "suspended": False, "via": None, "viewers": None}
+    assert row(body, BOB)["viewers"][0] == {"id": BOB, "name": f"deleted user {BOB}", "deleted": True}
+    assert "deleted" not in row(body, CAROL)
+    # The owner of the original can still remove it.
+    ok(call(client, "DELETE", f"/items/{FILM}/shares/{BOB}", user=ALICE))
+    assert not (roots["bob"]["movies"] / "Film").exists()
+
+
+def test_a_reported_deletion_of_an_existing_user_changes_nothing(carol, client, caplog):
+    service, _, folder, _ = carol
+    ok(call(client, "PUT", f"/borrows/{FILM}", user=CAROL))
+    report_deleted(client, CAROL)
+    service.refresh()
+    service.clean_deleted_users()
+    assert CAROL in service.deleted_users  # Jellyfin may still list the user for a moment
+    service.deleted_users[CAROL] -= main.DELETION_GRACE
+    with caplog.at_level(logging.INFO):
+        service.clean_deleted_users()
+    assert (folder / "Film").exists() and not service.deleted_users
+    assert "still exists" in caplog.text
+
+
+def test_deleted_user_report_needs_the_token_and_a_valid_id(carol, client):
+    error(call(client, "POST", "/users/nope/deleted", user=None), 400, "invalid_request")
+    response = client.post(f"/plugin/v2/users/{CAROL}/deleted")
+    assert response.status_code == 401
+
+
+# --- Removed libraries --------------------------------------------------------------------------
+
+@pytest.mark.parametrize("removed, expected", [(BOB_MOVIES, "Nothing was deleted: 1 shares"),
+                                               (ALICE_MOVIES, "Nothing was deleted: 0 shares")])
+def test_removing_a_library_touches_no_file_and_says_what_is_left(lent, client, caplog, removed, expected):
+    service, roots = lent
+    ok(call(client, "PUT", f"/borrows/{FILM}"))
+    service.fake.folders = [folder for folder in service.fake.folders if folder["ItemId"] != removed]
+    with caplog.at_level(logging.WARNING):
+        service.refresh()
+    assert expected in caplog.text
+    copies = 1 if removed == ALICE_MOVIES else 0
+    assert f"{copies} copies of its items stay with their recipients" in caplog.text
+    assert (roots["bob"]["movies"] / "Film").exists() and len(service.state["shares"]) == 1

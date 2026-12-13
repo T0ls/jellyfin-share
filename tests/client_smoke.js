@@ -107,7 +107,7 @@ const context = {
             : path.includes('/Catalog') ? 'Catalog' : path.includes('/Me/Preferences') ? 'Preferences'
             : path.includes('/Me') ? 'Me' : 'Items';
         const [status, body] = responses[key];
-        return { ok: status < 400, status, json: async () => body };
+        return { ok: status < 400, status, json: async () => body, text: async () => JSON.stringify(body) };
     },
     ApiClient: {
         accessToken: () => 'token', serverId: () => 'server', getUrl: path => `http://jellyfin/${path}`,

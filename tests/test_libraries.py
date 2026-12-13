@@ -248,6 +248,7 @@ def test_settings_apply_at_once_and_persist(make_service, family, client, media)
     assert family["family"] in service.directory.roots(ALICE, "movies")
     stored = json.loads((tmp_path / "state" / "shares.json").read_text())["libraries"]
     # Settings of unknown libraries are kept but not listed.
+    stored.pop("locations")  # remembered folders, see test_settings_follow_a_library_jellyfin_gave_a_new_id
     assert stored == {"format": main.SETTINGS_FORMAT, "revision": 1, "settings": settings}
     assert "9" * 32 not in [entry["id"] for entry in libraries(client)["libraries"]]
     service.close()
@@ -472,3 +473,41 @@ def test_senders_and_borrowers_explain_who_is_not_eligible(make_service, family,
     assert reasons == {ADMIN: "all_libraries", ALICE: None, BOB: "opens_library", CAROL: "no_receiving_library"}
     senders = {entry["id"]: entry["eligible"] for entry in library(body, BOB_MOVIES)["senders"]}
     assert senders == {ADMIN: False, ALICE: True, BOB: True, CAROL: True}
+
+
+# --- Library IDs that Jellyfin changes, and removed libraries -------------------------------------
+
+def test_settings_follow_a_library_jellyfin_gave_a_new_id(make_service, family, client, caplog):
+    service = make_service()
+    saved(client, configured({FAMILY: owned_by(ALICE, lend=True)}))
+    revision = libraries(client)["revision"]
+    # Jellyfin 12.4 gives a renamed library a new ID (verified 2026-12-13): the folders stay the same.
+    renamed = next(folder for folder in service.fake.folders if folder["ItemId"] == FAMILY)
+    renamed.update(ItemId="7" * 32, Name="Cinema")
+    for user in service.fake.users.values():
+        user["Policy"]["EnabledFolders"] = ["7" * 32 if f == FAMILY else f for f in user["Policy"]["EnabledFolders"]]
+    with caplog.at_level(logging.WARNING):
+        service.refresh()
+    body = libraries(client)
+    assert library(body, "7" * 32)["setting"] == owned_by(ALICE, lend=True)
+    assert FAMILY not in [entry["id"] for entry in body["libraries"]]
+    assert body["revision"] == revision + 1
+    assert "new Jellyfin ID" in caplog.text and "removed from Jellyfin" not in caplog.text
+    assert family["family"] in service.directory.roots(ALICE, "movies")
+
+
+def test_a_new_library_with_other_folders_does_not_take_settings(make_service, family, client, caplog):
+    service = make_service()
+    saved(client, configured({FAMILY: owned_by(ALICE)}))
+    service.fake.folders = [folder for folder in service.fake.folders if folder["ItemId"] != FAMILY]
+    service.fake.add_library("Other", "movies", [family["carol"].parent / "other"], [ALICE], 12)
+    (family["carol"].parent / "other").mkdir()
+    with caplog.at_level(logging.WARNING):
+        service.refresh()
+    body = libraries(client)
+    assert library(body, f"{12:032x}")["setting"] is None
+    stored = service.state["libraries"]
+    assert stored["settings"][FAMILY] == owned_by(ALICE)  # kept for when the library comes back
+    assert stored["locations"][FAMILY] == [str(family["family"])]
+    assert f"The configured library {FAMILY} ({family['family']}) was removed from Jellyfin" in caplog.text
+    assert "Nothing was deleted: 0 shares" in caplog.text

@@ -40,7 +40,7 @@ jellyfin-share has no public port: only Jellyfin talks to it.
 
 ## Requirements
 
-- Jellyfin 12.4 or later in Docker, with the Jellyfin Share plugin 0.8.0.0 or later (plugin API v2). The users' own settings page (Profile → Settings → Jellyfin Share) needs plugin 0.9.0.0 or later.
+- Jellyfin 12.4 or later in Docker, with the Jellyfin Share plugin 0.8.0.0 or later (plugin API v2). The users' own settings page (Profile → Settings → Jellyfin Share) needs plugin 0.9.0.0 or later, and removing the shares of users deleted in Jellyfin needs plugin 0.10.0.0 or later.
 - Media on Linux-local storage that both containers can mount.
 - Movie and series libraries laid out as described in [Library layout](#library-layout).
 
@@ -174,7 +174,9 @@ In **Dashboard → Plugins → Jellyfin Share**, an administrator configures eve
 - **Receives shares** sets whether the library receives shares for its owners, from everyone or only from chosen users. You can share only with users who **own** a library that receives from you, and the share goes there: the one the fewest users can access, then the first by name. **Manage sharing** shows, next to each user, everyone who will see the item.
 - **Lends** (off by default) lets users borrow from the library themselves, everyone or only chosen users. Borrowers see the library's titles and posters in a catalog. A user can borrow only into a library they own that receives. Users who can already access the library, and users with **Enable access to all libraries**, never borrow or receive. Turn lending on only for libraries whose titles you are happy for those users to see.
 - **No duplicates**: nobody gets an item they already see, through their own library or one they view. When a new share or borrow makes another user's copy unnecessary (everyone who sees it now sees the new one), that copy is paused, and it comes back when the new one is removed.
-- Settings refer to users and libraries by ID, so renaming them changes nothing. An owner who was deleted or lost access is ignored, and the settings page shows why.
+- Settings refer to users and libraries by ID, so renaming users changes nothing. Renaming a library gives it a new ID in Jellyfin: jellyfin-share recognizes it by its folders and keeps its settings. An owner who was deleted or lost access is ignored, and the settings page shows why.
+- Removing a library in Jellyfin deletes no file, and neither does jellyfin-share: shares in it stay on disk, and the log says what is left. Add a library with the same folders to get it back with its settings.
+- When you delete a user in Jellyfin, the shares and borrows they received that nobody else sees are removed. Those that other users still see stay, shown as **Deleted user**, and the owners of the original can unshare them.
 - In **Dashboard → Users → Access**, disable media deletion for users.
 - A folder must belong to one library only, and library folders must not be inside each other.
 - The first share into a folder adds a hidden `.jellyfin-share` file there. It keeps Jellyfin scanning the folder after the last share is removed. Leave it in place.

@@ -153,7 +153,7 @@
             reason_opens_library: 'can already open this library',
             reason_all_libraries: 'has access to all libraries',
             reason_no_receiving_library: 'owns no library of this kind that receives',
-            nobody: 'nobody', userWithReason: '{name} ({reason})', receiverFrom: '{name} (from {names})',
+            nobody: 'nobody', deletedUser: 'Deleted user', userWithReason: '{name} ({reason})', receiverFrom: '{name} (from {names})',
             onlyFromChosen: 'Only from chosen users (otherwise from everyone)',
             onlyToChosen: 'Only to chosen users (otherwise to everyone who can borrow)',
             owners: 'Owners', viewers: 'Viewers', receivesFor: 'Receives shares for', canBorrow: 'Can borrow',
@@ -202,7 +202,7 @@
             reason_opens_library: 'può già aprire questa libreria',
             reason_all_libraries: 'ha accesso a tutte le librerie',
             reason_no_receiving_library: 'non possiede librerie di questo tipo che ricevono',
-            nobody: 'nessuno', userWithReason: '{name} ({reason})', receiverFrom: '{name} (da {names})',
+            nobody: 'nessuno', deletedUser: 'Utente eliminato', userWithReason: '{name} ({reason})', receiverFrom: '{name} (da {names})',
             onlyFromChosen: 'Solo dagli utenti scelti (altrimenti da tutti)',
             onlyToChosen: 'Solo agli utenti scelti (altrimenti a tutti quelli che possono prendere in prestito)',
             owners: 'Proprietari', viewers: 'Utenti con accesso', receivesFor: 'Riceve condivisioni per',
@@ -254,7 +254,7 @@
             reason_opens_library: 'ya puede abrir esta biblioteca',
             reason_all_libraries: 'tiene acceso a todas las bibliotecas',
             reason_no_receiving_library: 'no es propietario de ninguna biblioteca de este tipo que reciba',
-            nobody: 'nadie', userWithReason: '{name} ({reason})', receiverFrom: '{name} (de {names})',
+            nobody: 'nadie', deletedUser: 'Usuario eliminado', userWithReason: '{name} ({reason})', receiverFrom: '{name} (de {names})',
             onlyFromChosen: 'Solo de los usuarios elegidos (si no, de todos)',
             onlyToChosen: 'Solo a los usuarios elegidos (si no, a todos los que pueden tomar prestado)',
             owners: 'Propietarios', viewers: 'Usuarios con acceso', receivesFor: 'Recibe contenido compartido para',
@@ -304,7 +304,7 @@
             reason_opens_library: '已能打开此媒体库',
             reason_all_libraries: '可访问所有媒体库',
             reason_no_receiving_library: '没有接收共享的此类型媒体库',
-            nobody: '无', userWithReason: '{name}（{reason}）', receiverFrom: '{name}（来自 {names}）',
+            nobody: '无', deletedUser: '已删除的用户', userWithReason: '{name}（{reason}）', receiverFrom: '{name}（来自 {names}）',
             onlyFromChosen: '仅接收所选用户的共享（否则接收所有人的共享）',
             onlyToChosen: '仅出借给所选用户（否则出借给所有可借用的用户）',
             owners: '所有者', viewers: '可访问的用户', receivesFor: '为以下用户接收共享', canBorrow: '可借用的用户',
@@ -585,7 +585,12 @@
         const response = await fetch(url, {
             ...options, cache: 'no-store', credentials: 'omit', redirect: 'error', signal
         });
-        return { response, payload: await response.json().catch(() => null) };
+        // Users deleted from Jellyfin come as {id, name, deleted: true}: show a translated label instead.
+        const payload = await response.text()
+            .then(text => JSON.parse(text, (key, value) =>
+                value?.deleted === true && typeof value.name === 'string' ? { ...value, name: t('deletedUser') } : value))
+            .catch(() => null);
+        return { response, payload };
     }
 
     function failure(response, payload) {
@@ -636,9 +641,9 @@
         const box = document.createElement('span');
         box.className = 'jfs-avatar';
         box.setAttribute('aria-hidden', 'true');
-        box.textContent = (recipient.name.trim()[0] || '?').toUpperCase();
+        box.textContent = recipient.deleted ? '?' : (recipient.name.trim()[0] || '?').toUpperCase();
         const client = window.ApiClient;
-        if (recipient.id && typeof client?.getUrl === 'function' &&
+        if (recipient.id && !recipient.deleted && typeof client?.getUrl === 'function' &&
             (!item.serverId || client.serverId?.() === item.serverId)) {
             const image = document.createElement('img');
             image.alt = '';
@@ -675,7 +680,7 @@
     // Everyone who sees the recipient's copy, as overlapping avatars that spread out on hover.
     function viewerStack(recipient, item) {
         const viewers = Array.isArray(recipient.viewers) && recipient.viewers.length
-            ? recipient.viewers : [{ id: recipient.id, name: recipient.name }];
+            ? recipient.viewers : [{ id: recipient.id, name: recipient.name, deleted: recipient.deleted }];
         const stack = document.createElement('span');
         stack.className = 'jfs-stack';
         stack.tabIndex = viewers.length > 1 ? 0 : -1;

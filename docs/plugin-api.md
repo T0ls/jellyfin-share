@@ -28,6 +28,8 @@ Every request carries:
 
 IDs (users, items, and libraries) are Jellyfin GUIDs, accepted as 32 hex digits (`Guid.ToString("N")`) or in the dashed form, in either case. Responses always use 32 lowercase hex digits. A library ID is the library's item ID, `ItemId` in `GET /Library/VirtualFolders`.
 
+Users appear in responses as `{"id", "name"}`. A user who is no longer a Jellyfin user, for example the recipient of a copy whose account was deleted, appears as `{"id", "name": "deleted user <id>", "deleted": true}` (since 3.3.0). Show a translated label instead of `name` then, and no avatar image. `deleted` is absent for existing users, disabled ones included.
+
 Item routes (`/items/…`) answer `403 not_participant` for users who own no library. The catalog, borrow, received, and `/me` routes accept any enabled user.
 
 Only `PUT /plugin/v2/libraries`, `POST /plugin/v2/libraries/preview`, `PUT /plugin/v2/me/libraries`, `POST /plugin/v2/me/libraries/preview`, and `PUT /plugin/v2/me/preferences` take a request body, as JSON with `Content-Type: application/json`. Responses are JSON and carry `Cache-Control: no-store`.
@@ -38,7 +40,7 @@ Users with access to all libraries are called **all-library users** below. They 
 
 ## Libraries
 
-Every movie and series library is configured by an administrator in the plugin. The sidecar stores the settings in its state volume and is the only copy: the plugin reads and writes them through the library routes and stores nothing itself. Settings use IDs, so renaming users or libraries changes nothing.
+Every movie and series library is configured by an administrator in the plugin. The sidecar stores the settings in its state volume and is the only copy: the plugin reads and writes them through the library routes and stores nothing itself. Settings use IDs, so renaming users changes nothing. Jellyfin gives a library a new ID when it is renamed, or removed and added again under another name: when a configured library disappears and a library that is not configured appears with exactly the same folders, the sidecar moves the setting to the new ID, increases `revision`, and logs it (since 3.3.0).
 
 - **Not configured**: a library without a setting. It is inert: nobody shares from it, it receives nothing, and it lends nothing. `GET /plugin/v2/libraries` reports it with the problem `unconfigured` and `suggestedOwners`: the only user who can open it, if exactly one non-all-library user can, else empty. New libraries start here.
 - **Owners** (`owners`): the users the administrator marks as owners, among those who can open the library (all-library users included). Owners share the library's items, unshare them (any owner can unshare what another owner shared), and receive into it. Everyone else who can open the library is a **viewer**: they see everything in it, including what its owners received or borrowed, and change nothing. An empty list is allowed: the library is configured but has no owner.
@@ -95,6 +97,22 @@ The route answers `202` at once and the sidecar re-reads in the background as so
 
 The sidecar still re-reads every 5 minutes, which covers missed events and changes outside Jellyfin.
 
+### `POST /plugin/v2/users/{userId}/deleted`
+
+Since 3.3.0. Tells the sidecar that Jellyfin deleted a user, so it can remove the copies nobody uses any more. Call it from Jellyfin's user deletion event, in addition to `/refresh`. No `X-Jellyfin-User-Id`, no body.
+
+```json
+{"accepted": true}
+```
+
+The route answers `202` at once. The sidecar then re-reads users from Jellyfin and acts only if the user is really gone. A user Jellyfin still lists a minute after the request is left alone and logged. For a deleted user it:
+
+- removes each copy the user received (share or borrow) that no other user sees: no enabled, non-all-library user other than the deleted one can open its library. It removes the copy as unshare does, with the same checks, and may restore suspended copies;
+- closes the user's suspended copies, without touching files;
+- keeps the copies that other users still see, and logs them. They show up with `deleted: true` and their owners can remove them with unshare.
+
+Copies the deleted user shared from their own libraries are not touched: the libraries' other owners manage them. A modified copy is kept and logged, as for unshare. The request is not stored: if the sidecar restarts before the re-read, nothing is removed, and the leftover copies are reported in the log as copies their recipient does not own. A malformed ID answers `400 invalid_request`. Older sidecars answer `404 not_found`: ignore it.
+
 ### `GET /plugin/v2/libraries`
 
 The movie and series libraries, their settings, and what the sidecar derives from them. For the plugin's settings page. No `X-Jellyfin-User-Id`.
@@ -144,7 +162,7 @@ The movie and series libraries, their settings, and what the sidecar derives fro
 - `lendsTo`: the users who can borrow from this library now: eligible, and allowed by `lend` and `lendTo`.
 - `problems`: why the library cannot be used as configured, each `{"code", "message"}`. Codes: `unconfigured`, `owner_unavailable` (an owner is deleted or disabled), `owner_without_access`, `folder_unavailable` (a folder is not mounted in the sidecar at the same path), `folders_overlap` (a folder contains or is inside another library's folder). A library with `folder_unavailable` on all folders or with `folders_overlap` is not used at all.
 
-Libraries are listed by name. A setting for a library that no longer exists is kept but not listed.
+Libraries are listed by name. A setting for a library that no longer exists is kept but not listed, and applies again when a library with the same folders appears. Removing a library never touches files: copies in it stay on disk, and the sidecar logs what is left.
 
 ### `PUT /plugin/v2/libraries`
 

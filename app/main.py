@@ -45,6 +45,8 @@ MARKER_TEXT = ("Created by jellyfin-share. It keeps Jellyfin scanning this libra
                "media, so unshared items disappear. Leave it in place while anything is shared into this folder.\n")
 # Users and libraries are re-read from Jellyfin this often (seconds).
 REFRESH_INTERVAL = 300
+# How long a user reported deleted may still be listed by Jellyfin before the report is dropped.
+DELETION_GRACE = 60
 # Jellyfin library collection types that can be shared, mapped to share kinds.
 COLLECTION_KINDS = {"movies": "movies", "tvshows": "tv"}
 KIND_LABELS = {"movies": "movie", "tv": "series"}
@@ -247,9 +249,11 @@ class Directory:
         return self.users.get(user_id, user_id).casefold(), user_id
 
     def name(self, user_id):
-        return self.users.get(user_id, user_id)
+        return self.users.get(user_id, f"deleted user {user_id}")
 
     def person(self, user_id):
+        if user_id not in self.users:
+            return {"id": user_id, "name": self.name(user_id), "deleted": True}
         return {"id": user_id, "name": self.name(user_id)}
 
     def roots(self, user_id, kind=None):
@@ -499,6 +503,39 @@ def build_directory(users, folders, settings):
     return directory
 
 
+def follow_moved_libraries(folders, settings, locations):
+    """Move the settings of libraries that Jellyfin gave a new ID to that ID, matched by their folders.
+
+    Jellyfin derives a library's ID from its name, so renaming a library, or removing it and adding it again under
+    another name, changes the ID. settings and locations (library ID -> sorted folders, of configured libraries)
+    are updated in place. Returns (name, old ID, new ID) for each move.
+    """
+    current, names = {}, {}
+    for folder in folders:
+        folder_id = normalize_id(folder.get("ItemId"))
+        if folder_id:
+            current[folder_id] = sorted({raw for raw in folder.get("Locations") or [] if isinstance(raw, str)})
+            names[folder_id] = folder.get("Name")
+    unclaimed = {folder_id: found for folder_id, found in current.items() if folder_id not in settings and found}
+    moves = []
+    for old_id in [library_id for library_id in settings if library_id not in current and locations.get(library_id)]:
+        matches = [new_id for new_id, found in unclaimed.items() if found == locations[old_id]]
+        if len(matches) != 1:
+            continue
+        new_id = matches[0]
+        settings[new_id] = settings.pop(old_id)
+        del unclaimed[new_id]
+        moves.append((names[new_id], old_id, new_id))
+    remembered = {library_id: locations.get(library_id) for library_id in settings}
+    for _, old_id, new_id in moves:
+        remembered[new_id] = locations[old_id]
+    locations.clear()
+    # Libraries missing from Jellyfin keep their last known folders, so they can still be matched later.
+    locations.update({library_id: current.get(library_id) or found for library_id, found in remembered.items()
+                      if current.get(library_id) or found})
+    return moves
+
+
 def migrate_settings(users, folders, legacy):
     """Convert library settings stored before 3.0.0 (modes) to explicit owners. Returns (settings, log lines)."""
     names, access, everything = read_users(users)
@@ -576,6 +613,10 @@ class ShareService:
         self.observer = None
         self.retries = {}
         self.allow_mass_cleanup = os.getenv("ALLOW_MASS_CLEANUP") == "1"
+        # Users the plugin reported deleted: id -> monotonic time of the report. Handled after the next read.
+        self.deleted_users = {}
+        self.library_ids = None  # Jellyfin library IDs at the last rebuild, to notice removed libraries
+        self.last_read = None
         self.worker = threading.Thread(target=self.notify, name="library-notifications", daemon=True)
 
     def load_state(self):
@@ -608,6 +649,11 @@ class ShareService:
                 raise ValueError("invalid preferences")
             # Settings stored before 3.0.0 have modes. They are converted once Jellyfin has been read.
             check = check_setting if libraries.get("format") == SETTINGS_FORMAT else check_legacy_setting
+            locations = libraries.get("locations", {})
+            if not isinstance(locations, dict) or any(
+                    normalize_id(key) != key or not isinstance(value, list)
+                    or not all(isinstance(raw, str) for raw in value) for key, value in locations.items()):
+                raise ValueError("invalid library locations")
             if (not isinstance(libraries.get("revision"), int) or not isinstance(libraries.get("settings"), dict)
                     or libraries.get("format", SETTINGS_FORMAT - 1) not in (SETTINGS_FORMAT - 1, SETTINGS_FORMAT)
                     or any(normalize_id(key) != key or check(value) != value
@@ -671,6 +717,7 @@ class ShareService:
 
     def refresh(self):
         """Reload users and libraries from Jellyfin. Returns whether a configuration is available."""
+        started = time.monotonic()
         try:
             users = self.admin_list("/Users")
             folders = self.admin_list("/Library/VirtualFolders")
@@ -680,7 +727,9 @@ class ShareService:
             return self.directory is not None
         with self.lock:
             self.jellyfin_data = users, folders
-        return self.rebuild()
+        available = self.rebuild()
+        self.last_read = started
+        return available
 
     def rebuild(self):
         """Apply the last Jellyfin data and the library settings. Returns whether a configuration is available."""
@@ -689,6 +738,7 @@ class ShareService:
                 return False
             previous = self.directory
             self.migrate_settings()
+            self.follow_moved_libraries()
             directory = build_directory(*self.jellyfin_data, self.state["libraries"]["settings"])
             state_dir = self.state_file.parent.resolve()
             if any(state_dir.is_relative_to(root) for root in directory.all_roots()):
@@ -716,6 +766,36 @@ class ShareService:
         self.save()
         for note in notes:
             log.warning("Library settings converted for plugin API v2: %s", note)
+
+    def follow_moved_libraries(self):
+        """Keep library settings when Jellyfin changes a library's ID. Callers hold the lock."""
+        libraries = self.state["libraries"]
+        locations = libraries.setdefault("locations", {})
+        before = dict(locations)
+        moves = follow_moved_libraries(self.jellyfin_data[1], libraries["settings"], locations)
+        if moves:
+            libraries["revision"] += 1
+        if moves or locations != before:
+            self.save()
+        for name, old_id, new_id in moves:
+            log.warning('Library "%s" has a new Jellyfin ID (%s, was %s), probably because it was renamed or added '
+                        "again: its settings now apply to it", name, new_id, old_id)
+        current = {normalize_id(folder.get("ItemId")) for folder in self.jellyfin_data[1]} - {None}
+        if self.library_ids is not None:
+            for library_id in sorted((self.library_ids - current) & set(libraries["settings"])):
+                self.log_removed_library(library_id, locations.get(library_id) or [])
+        self.library_ids = current
+
+    def log_removed_library(self, library_id, folders):
+        """Say what a library removed from Jellyfin leaves behind. Files are never touched. Callers hold the lock."""
+        roots = set(folders)
+        left = sum(str(Path(r["target"]).parent) in roots for r in self.state["shares"] if r["phase"] != "suspended")
+        shared = sum(str(Path(r["source"]).parent) in roots for r in self.state["shares"] if r["phase"] != "suspended")
+        log.warning("The configured library %s (%s) was removed from Jellyfin. Nothing was deleted: %d shares and "
+                    "borrows received there stay on disk, where nobody sees them; the owners of the originals can "
+                    "unshare them. %d copies of its items stay with their recipients, who can return them. Its "
+                    "settings apply again if a library with the same folders is added",
+                    library_id, ", ".join(folders) or "folders unknown", left, shared)
 
     @staticmethod
     def log_directory(directory):
@@ -855,6 +935,7 @@ class ShareService:
                 self.refresh_requested.clear()
                 next_refresh = time.monotonic() + REFRESH_INTERVAL
                 self.refresh()
+                self.clean_deleted_users()
             if time.monotonic() >= next_sweep:
                 next_sweep = time.monotonic() + SWEEP_INTERVAL
                 if self.uses_symlinks():
@@ -920,6 +1001,46 @@ class ShareService:
         self.refresh_requested.set()
         self.wake.set()
 
+    def report_deleted_user(self, user_id):
+        """The plugin saw Jellyfin delete a user: clean up after the next read of users."""
+        with self.lock:
+            self.deleted_users.setdefault(user_id, time.monotonic())
+        self.request_refresh()
+
+    def clean_deleted_users(self):
+        """Remove copies of reported deleted users that nobody else sees, once a read confirms the deletion."""
+        with self.lock:
+            directory = self.directory
+            if directory is None or self.last_read is None:
+                return
+            due = [user_id for user_id, reported in self.deleted_users.items() if reported <= self.last_read]
+            for user_id in due:
+                if user_id in directory.users:
+                    # Jellyfin may raise the event before the deletion is saved: wait for a later read.
+                    if time.monotonic() - self.deleted_users[user_id] < DELETION_GRACE:
+                        continue
+                    del self.deleted_users[user_id]
+                    log.info("Ignored the deletion of %s reported by the plugin: the user still exists in Jellyfin",
+                             directory.name(user_id))
+                    continue
+                del self.deleted_users[user_id]
+                for record in [r for r in self.state["shares"] if r["recipient"] == user_id]:
+                    if not any(r is record for r in self.state["shares"]):
+                        continue  # closed while restoring another copy
+                    viewers = [] if record["phase"] == "suspended" else directory.viewers(self.root_of(record))
+                    if viewers:
+                        log.info("Kept the copy %s of %s, who was deleted: %s still see it. Its owners can unshare it",
+                                 record["target"], user_id, ", ".join(directory.name(v) for v in viewers))
+                        continue
+                    try:
+                        self.drop(record, directory)
+                        log.info("Removed the copy %s of %s, who was deleted: nobody else sees it",
+                                 record["target"], user_id)
+                    except (OSError, HTTPException) as exc:
+                        detail = exc.detail if isinstance(exc, HTTPException) else exc
+                        log.warning("Could not remove the copy %s of %s, who was deleted: %s. Unshare it later",
+                                    record["target"], user_id, detail)
+
     def plugin_user(self, user_header, directory):
         """The user the plugin authenticated. Items are then looked up with the API key as this user."""
         user_id = normalize_id(user_header)
@@ -952,7 +1073,7 @@ class ShareService:
                     root = library.locations[0] if library else None
                 viewers = directory.viewers(root) if root else []
                 viewers = [user_id] + [viewer for viewer in viewers if viewer != user_id]
-                result.append({"id": user_id, "name": directory.name(user_id), "shared": own is not None,
+                result.append({**directory.person(user_id), "shared": own is not None,
                                "borrowed": bool(own and own.get("borrowed")),
                                "suspended": bool(own and own["phase"] == "suspended"),
                                "via": directory.person(via) if via else None,
@@ -1898,6 +2019,17 @@ def plugin_refresh(authorization: str | None = Header(default=None)):
     service = app.state.service
     service.check_plugin_token(authorization)
     service.request_refresh()
+    return {"accepted": True}
+
+
+@app.post(PLUGIN_PREFIX + "/users/{user_id}/deleted", status_code=202)
+def plugin_user_deleted(user_id: str, authorization: str | None = Header(default=None)):
+    service = app.state.service
+    service.check_plugin_token(authorization)
+    deleted = normalize_id(user_id)
+    if deleted is None:
+        raise ApiError(400, "invalid_request", "The user must be a Jellyfin user ID")
+    service.report_deleted_user(deleted)
     return {"accepted": True}
 
 
