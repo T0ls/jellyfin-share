@@ -166,6 +166,7 @@
             ownNoLibrary: 'You own no library. An administrator chooses library owners.',
             adminManages: 'An administrator manages the settings of your libraries.',
             lendsKeep: 'Borrowers can keep a copy (it uses their disk space)',
+            lendsUnlisted: 'Only through links, such as Jellyseerr (not in the Borrow catalog)',
             receivesShares: 'Receives shares', lends: 'Lends: users can borrow from it',
             save: 'Save', saving: 'Saving…', saved: 'Saved.',
             settingsConflict: 'Your library settings changed in the meantime. Close and reopen this window to see them.',
@@ -220,6 +221,7 @@
             ownNoLibrary: 'Non possiedi nessuna libreria. I proprietari delle librerie li sceglie un amministratore.',
             adminManages: 'Le impostazioni delle tue librerie le gestisce un amministratore.',
             lendsKeep: 'Chi prende in prestito può tenerne una copia (usa il suo spazio)',
+            lendsUnlisted: 'Solo tramite link, per esempio da Jellyseerr (non nel catalogo)',
             receivesShares: 'Riceve condivisioni', lends: 'Presta: gli utenti possono prendere in prestito da qui',
             save: 'Salva', saving: 'Salvataggio…', saved: 'Salvato.',
             settingsConflict: 'Le impostazioni delle librerie sono cambiate nel frattempo. Chiudi e riapri questa '
@@ -277,6 +279,7 @@
             ownNoLibrary: 'No eres propietario de ninguna biblioteca. Un administrador elige a los propietarios.',
             adminManages: 'Un administrador gestiona la configuración de tus bibliotecas.',
             lendsKeep: 'Quien toma prestado puede conservar una copia (usa su espacio)',
+            lendsUnlisted: 'Solo mediante enlaces, por ejemplo desde Jellyseerr (no en el catálogo)',
             receivesShares: 'Recibe contenido compartido', lends: 'Presta: los usuarios pueden tomar prestado de ella',
             save: 'Guardar', saving: 'Guardando…', saved: 'Guardado.',
             settingsConflict: 'La configuración de tus bibliotecas cambió mientras tanto. Cierra y vuelve a abrir '
@@ -329,6 +332,7 @@
             ownNoLibrary: '你没有任何媒体库。媒体库所有者由管理员指定。',
             adminManages: '你的媒体库设置由管理员管理。',
             lendsKeep: '借用者可以保留副本（占用其磁盘空间）',
+            lendsUnlisted: '仅通过链接借用，例如来自 Jellyseerr（不在借用目录中）',
             receivesShares: '接收共享', lends: '出借：用户可以从中借用',
             save: '保存', saving: '正在保存…', saved: '已保存。',
             settingsConflict: '你的媒体库设置已被更改。请关闭并重新打开此窗口查看。',
@@ -554,8 +558,8 @@
         try {
             const details = await client.getItem(client.getCurrentUserId(), item.id);
             return typeof details?.Type !== 'string' || SHAREABLE_TYPES.has(details.Type);
-        } catch {
-            return true;
+        } catch (error) {
+            return error?.status !== 404; // a page the user cannot open: nothing to share
         }
     }
 
@@ -1102,6 +1106,31 @@
         loadCatalog(true);
     });
 
+    // An item page the user cannot open, typically from Seerr's "Play on Jellyfin" link to another user's item.
+    // Jellyfin 12.4 shows an empty page then (its item lookups answer 404), so offer to borrow the item.
+    async function offerBorrow(item) {
+        const client = window.ApiClient;
+        if (typeof client?.getItem !== 'function' || typeof client?.getCurrentUserId !== 'function' ||
+            (item.serverId && client.serverId?.() !== item.serverId)) return;
+        try {
+            await client.getItem(client.getCurrentUserId(), item.id);
+            return; // the user can open it
+        } catch (error) {
+            if (error?.status !== 404) return;
+        }
+        let entry;
+        try {
+            entry = await api(item, `JellyfinShare/Borrows/${encodeURIComponent(item.id)}`);
+        } catch {
+            return; // not lent to this user, or an older plugin or sidecar: leave Jellyfin's page as it is
+        }
+        // Jellyfin rewrites Seerr's #!/ link to #/, so the route can change again meanwhile: compare the item.
+        if (currentItem()?.id !== item.id || typeof entry?.itemId !== 'string' || typeof entry.name !== 'string') return;
+        const signal = openDialog('catalog', t('borrow'), t('searchTitles'));
+        setStatus('');
+        rows.replaceChildren(catalogRow({ ...entry, id: entry.itemId }, signal));
+    }
+
     // The home page and library views, where borrowing fits. Not item pages, the player, or settings.
     function isBrowsePage() {
         const route = new URL(location.hash.slice(1) || location.href, location.href);
@@ -1259,6 +1288,7 @@
                 ...(state.receive && Array.isArray(state.receiveFrom) ? { receiveFrom: state.receiveFrom } : {}),
                 ...(state.lend && Array.isArray(state.lendTo) ? { lendTo: state.lendTo } : {}),
                 ...(state.lend && state.lendKeep ? { lendKeep: true } : {}),
+                ...(state.lend && state.lendUnlisted ? { lendUnlisted: true } : {}),
             }])),
         });
         const showSummaries = result => {
@@ -1285,6 +1315,7 @@
             const state = edits[entry.id] = {
                 receive: setting.receive !== false, receiveFrom: setting.receiveFrom ?? null,
                 lend: setting.lend === true, lendTo: setting.lendTo ?? null, lendKeep: setting.lendKeep === true,
+                lendUnlisted: setting.lendUnlisted === true,
             };
             const section = document.createElement('li');
             section.className = 'jfs-library';
@@ -1312,15 +1343,22 @@
             });
             const keepField = field(t('lendsKeep'), lendKeep);
             keepField.hidden = !state.lend;
+            const lendUnlisted = checkbox(state.lendUnlisted, readOnly);
+            lendUnlisted.addEventListener('change', () => {
+                state.lendUnlisted = lendUnlisted.checked;
+                changed();
+            });
+            const unlistedField = field(t('lendsUnlisted'), lendUnlisted);
+            unlistedField.hidden = !state.lend;
             lend.addEventListener('change', () => {
                 state.lend = lend.checked;
-                keepField.hidden = !state.lend;
+                keepField.hidden = unlistedField.hidden = !state.lend;
                 lendTo.repaint();
                 changed();
             });
             summaries[entry.id] = summary(entry);
             section.append(heading, field(t('receivesShares'), receive), receiveFrom,
-                field(t('lends'), lend), keepField, lendTo, summaries[entry.id]);
+                field(t('lends'), lend), keepField, unlistedField, lendTo, summaries[entry.id]);
             rows.append(section);
         }
 
@@ -1417,6 +1455,7 @@
         const check = ++routeCheck;
         if (isPreferencesMenu()) addMenuEntry();
         const item = currentItem();
+        if (item) offerBorrow(item);
         showControls(false).then(shown => {
             if (!shown || check !== routeCheck) return;
             if (!item) {
@@ -1437,7 +1476,11 @@
         document.head.append(style);
         document.body.append(control, borrowControl, dialog);
         syncRoute();
-        window.addEventListener('hashchange', syncRoute);
+        window.addEventListener('hashchange', event => {
+            // Jellyfin rewrites Seerr's #!/ links to #/, often back to the URL already open: check the page again.
+            if (String(event?.newURL || '').includes('#!/')) previousRoute = null;
+            syncRoute();
+        });
         window.addEventListener('popstate', syncRoute);
         // Jellyfin can also navigate with history.pushState/replaceState, which fire no event.
         for (const method of ['pushState', 'replaceState']) {

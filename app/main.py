@@ -294,7 +294,7 @@ class Directory:
         return json.dumps([sorted(self.users.items()), self.report], sort_keys=True)
 
 
-SETTING_KEYS = {"owners", "receive", "receiveFrom", "lend", "lendTo", "lendKeep"}
+SETTING_KEYS = {"owners", "receive", "receiveFrom", "lend", "lendTo", "lendKeep", "lendUnlisted"}
 DEFAULT_PREFERENCES = {"showControls": True}
 
 
@@ -331,13 +331,14 @@ def check_setting(value):
             if not enabled or ids is None:
                 return None
             setting[key] = ids
-    keep = value.get("lendKeep", False)
-    if not isinstance(keep, bool) or (keep and not lend):
-        return None
-    if keep:
-        setting["lendKeep"] = True
-    return {key: setting[key] for key in ("owners", "receive", "receiveFrom", "lend", "lendTo", "lendKeep")
-            if key in setting}
+    for key in ("lendKeep", "lendUnlisted"):
+        flag = value.get(key, False)
+        if not isinstance(flag, bool) or (flag and not lend):
+            return None
+        if flag:
+            setting[key] = True
+    return {key: setting[key] for key in ("owners", "receive", "receiveFrom", "lend", "lendTo", "lendKeep",
+                                          "lendUnlisted") if key in setting}
 
 
 def check_legacy_setting(value):
@@ -1197,7 +1198,8 @@ class ShareService:
         return {"libraries": [{"id": loan.info.library.id, "name": loan.info.library.name,
                                "kind": KIND_LABELS[loan.info.library.kind],
                                "owners": [{"id": owner, "name": directory.name(owner)} for owner in loan.info.owners]}
-                              for loan in directory.lending.get(user_id, ())]}
+                              for loan in directory.lending.get(user_id, ())
+                              if not self.lends_unlisted(loan.info.library.id)]}
 
     def lent_original(self, info, path):
         """The top-level original entry of the library that holds path, or None if it cannot be lent.
@@ -1220,7 +1222,7 @@ class ShareService:
     def catalog_items(self, user_id, library_id, search, start_index, limit, directory):
         library_id = normalize_id(library_id)
         loan = library_id and directory.loan(user_id, library_id)
-        if not loan:
+        if not loan or self.lends_unlisted(library_id):
             raise ApiError(403, "not_lendable", "This library is not lent to you")
         library = loan.info.library
         params = {"userId": loan.info.holders[0], "ParentId": library.id, "Recursive": "true",
@@ -1275,7 +1277,7 @@ class ShareService:
                 raise
             kind = {"Movie": "movies", "Series": "tv"}.get(item.get("Type"))
             if kind is None:
-                raise ApiError(400, "unsupported_item", "Only movies and TV series can be borrowed")
+                continue  # folders and other items are not lent: reported like unknown IDs
             raw = item.get("Path")
             path = Path(raw) if isinstance(raw, str) else None
             for candidate in infos:
@@ -1287,6 +1289,21 @@ class ShareService:
     def borrow_state(self, user_id, item_id, kind, source, directory):
         """Callers hold the lock."""
         return {"itemId": item_id, "kind": KIND_LABELS[kind], **self.copy_state(user_id, source, directory)}
+
+    def borrow_info(self, user_id, item_id, directory):
+        """Whether the user can borrow an item reached by a direct link, with its name and year."""
+        found = self.lent_item(item_id, [loan.info for loan in directory.lending.get(user_id, ())])
+        if found is None:
+            raise ApiError(403, "not_lendable", "This item is not in a library lent to you")
+        info, _, item, kind, path, item_id = found
+        with self.lock:
+            source = self.lent_original(info, path)
+            if source is None:
+                raise ApiError(403, "not_lendable", "Only original entries can be borrowed")
+            name, year = item.get("Name"), item.get("ProductionYear")
+            return {**self.borrow_state(user_id, item_id, kind, source, directory),
+                    "name": name if isinstance(name, str) else source.name,
+                    "year": year if isinstance(year, int) else None}
 
     def borrow(self, user_id, item_id, directory, keep=False):
         loans = directory.lending.get(user_id, ())
@@ -1389,6 +1406,9 @@ class ShareService:
 
     def lends_keep(self, library_id):
         return bool(self.state["libraries"]["settings"].get(library_id, {}).get("lendKeep"))
+
+    def lends_unlisted(self, library_id):
+        return bool(self.state["libraries"]["settings"].get(library_id, {}).get("lendUnlisted"))
 
     def can_keep(self, user_id, source, own, directory):
         """Whether the user may keep the source now: their symlink borrow, or a borrow that would be one."""
@@ -2130,6 +2150,7 @@ class LibrarySetting(BaseModel):
     lend: bool = False
     lendTo: list[str] | None = None
     lendKeep: bool | None = None
+    lendUnlisted: bool | None = None
 
 
 class LibrarySettings(BaseModel):
@@ -2146,6 +2167,7 @@ class MyLibrarySetting(BaseModel):
     lend: bool = False
     lendTo: list[str] | None = None
     lendKeep: bool | None = None
+    lendUnlisted: bool | None = None
 
 
 class MyLibrarySettings(BaseModel):
@@ -2258,8 +2280,8 @@ def my_changes(body):
         change = value.model_dump(exclude_none=True)
         if library_id is None or library_id in changes or check_setting({"owners": [], **change}) is None:
             raise ApiError(400, "invalid_request", f"Invalid setting for library {key}. Library and user IDs must "
-                                                   "be Jellyfin IDs, receiveFrom needs receive, and lendTo and "
-                                                   "lendKeep need lend")
+                                                   "be Jellyfin IDs, receiveFrom needs receive, and lendTo, "
+                                                   "lendKeep, and lendUnlisted need lend")
         changes[library_id] = change
     return changes
 
@@ -2307,8 +2329,8 @@ def library_settings(body):
         setting = check_setting(value.model_dump(exclude_none=True))
         if library_id is None or setting is None or library_id in settings:
             raise ApiError(400, "invalid_request", f"Invalid setting for library {key}. Library and user IDs must "
-                                                   "be Jellyfin IDs, receiveFrom needs receive, and lendTo and "
-                                                   "lendKeep need lend")
+                                                   "be Jellyfin IDs, receiveFrom needs receive, and lendTo, "
+                                                   "lendKeep, and lendUnlisted need lend")
         settings[library_id] = setting
     return settings
 
@@ -2340,6 +2362,13 @@ def plugin_catalog_items(library_id: str, search: str = Query(default="", max_le
                          x_jellyfin_user_id: str | None = Header(default=None)):
     service, directory, user_id = member_context(authorization, x_jellyfin_user_id)
     return service.catalog_items(user_id, library_id, search.strip(), startIndex, limit, directory)
+
+
+@app.get(PLUGIN_PREFIX + "/borrows/{item_id}")
+def plugin_borrow_info(item_id: str, authorization: str | None = Header(default=None),
+                       x_jellyfin_user_id: str | None = Header(default=None)):
+    service, directory, user_id = member_context(authorization, x_jellyfin_user_id)
+    return service.borrow_info(user_id, item_id, directory)
 
 
 @app.put(PLUGIN_PREFIX + "/borrows/{item_id}")

@@ -70,7 +70,7 @@ const responses = {
           viewers: [{ id: C, name: 'Carol' }] }] }],
     Me: [200, { revision: 3, canEdit: true, preferences: { showControls: true }, users: [], libraries: [
         { id: '1'.repeat(32), name: 'Alice Movies', kind: 'movie',
-          setting: { owners: [C], receive: true, lend: true, lendTo: [B], lendKeep: true },
+          setting: { owners: [C], receive: true, lend: true, lendTo: [B], lendKeep: true, lendUnlisted: true },
           owners: [{ id: C, name: 'Carol' }], viewers: [{ id: B, name: 'Bob' }],
           receivesFor: [{ id: C, name: 'Carol', from: null }],
           senders: [{ id: B, name: 'Bob', eligible: true, reason: null }],

@@ -58,6 +58,8 @@ Lending is off by default. A library with `lend: true` lends to every enabled us
 
 `lendTo` decides who may borrow, not who sees the borrow: viewers of the borrower's library see it too.
 
+**Unlisted lending** (since 3.5.0). A library with `lend: true` and `lendUnlisted: true` lends without appearing in the catalog: `GET /plugin/v2/catalog` leaves it out and `GET /plugin/v2/catalog/{libraryId}` answers `403 not_lendable`. Its items can still be borrowed, kept, and returned by item ID, for example from a direct link to the item such as Seerr's "Play on Jellyfin" button, through `GET /plugin/v2/borrows/{itemId}`. Who may borrow is decided as for any lending library.
+
 The catalog and borrow routes read items of the lending library as a user who can open it, not as the acting user, who cannot. They are the only routes that reveal items outside the acting user's access, and only from libraries lent to them. Only original entries are lent: shares the lending library itself received are not listed and cannot be borrowed.
 
 Owners of the lending library see the borrower among the item's recipients, with `borrowed: true`, and can remove the borrow with the usual unshare.
@@ -161,7 +163,7 @@ The movie and series libraries, their settings, and what the sidecar derives fro
 - `users`: every enabled user, sorted by name.
 - `ownerEditing` (since 3.1.0): whether owners may change receiving and lending of their libraries (see [Libraries](#libraries)). Default `true`.
 - `kind`: `movie` or `series`. `locations`: the library folders, as in Jellyfin.
-- `setting`: as stored, or `null` when the library is not configured. `owners` is always present, sorted. `receive` and `lend` are always present. `receiveFrom` and `lendTo` are present only when the library receives from or lends to chosen users, sorted. `lendKeep` is present only when `true` (since 3.4.0). IDs of users deleted or disabled since stay in these lists and are ignored.
+- `setting`: as stored, or `null` when the library is not configured. `owners` is always present, sorted. `receive` and `lend` are always present. `receiveFrom` and `lendTo` are present only when the library receives from or lends to chosen users, sorted. `lendKeep` is present only when `true` (since 3.4.0), and so is `lendUnlisted` (since 3.5.0). IDs of users deleted or disabled since stay in these lists and are ignored.
 - `suggestedOwners`: for a library that is not configured, the owner to preselect (see [Libraries](#libraries)). Empty when configured.
 - `access`: the enabled users who can open the library, sorted by name. Offer these as owners. The others are viewers.
 - `owners`: the effective owners now.
@@ -196,8 +198,9 @@ Replaces the settings. Answers `200` with the same body as `GET`.
 - `receiveFrom` is optional and allowed only with `receive: true`. Leave it out to receive from every user. An empty list receives from nobody, like `receive: false`.
 - `lendTo` is optional and allowed only with `lend: true`. Leave it out to lend to every user. An empty list lends to nobody.
 - `lendKeep` is optional (since 3.4.0) and allowed only with `lend: true`: a boolean that lets borrowers keep what they borrow (see [Keeping](#keeping)). Default `false`. Send it back like the other keys: a setting sent without it turns keeping off.
+- `lendUnlisted` is optional (since 3.5.0) and allowed only with `lend: true`: a boolean that keeps the library out of the catalog (see [Lending](#lending)). Default `false`. Send it back like `lendKeep`.
 - `revision` must equal the current one, or the route answers `409 conflict` without changes: another administrator saved in the meantime. Reload and retry.
-- Settings are checked for form only: a malformed ID, a missing `owners`, an unknown key, a `receiveFrom` or `lendTo` that is not a list of user IDs or comes without `receive: true` or `lend: true`, or a `lendKeep` that is not a boolean or comes without `lend: true` answer `400 invalid_request`. A setting that cannot apply is saved and reported in `problems`.
+- Settings are checked for form only: a malformed ID, a missing `owners`, an unknown key, a `receiveFrom` or `lendTo` that is not a list of user IDs or comes without `receive: true` or `lend: true`, or a `lendKeep` or `lendUnlisted` that is not a boolean or comes without `lend: true` answer `400 invalid_request`. A setting that cannot apply is saved and reported in `problems`.
 - The change applies at once: no refresh is needed. It never moves files.
 
 ### `POST /plugin/v2/libraries/preview`
@@ -240,7 +243,7 @@ Since 3.1.0. Changes receiving and lending of libraries the acting user owns. An
                                                                   "lendTo": ["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]}}}
 ```
 
-- Each listed library's `receive`, `receiveFrom`, `lend`, `lendTo`, and `lendKeep` replace the stored ones, with the same rules and defaults as in `PUT /plugin/v2/libraries`. `owners` is not accepted. Libraries not listed are unchanged.
+- Each listed library's `receive`, `receiveFrom`, `lend`, `lendTo`, `lendKeep`, and `lendUnlisted` replace the stored ones, with the same rules and defaults as in `PUT /plugin/v2/libraries`. `owners` is not accepted. Libraries not listed are unchanged.
 - `403 not_owner` when a listed library is not one the user owns, `403 owner_editing_disabled` when `canEdit` is `false`, `409 conflict` for a stale `revision`, `400 invalid_request` for a malformed body. Nothing is saved then.
 
 ### `POST /plugin/v2/me/libraries/preview`
@@ -290,7 +293,7 @@ Removes the recipient's copy, whether a share or a borrow. Answers `200` with th
 
 ### `GET /plugin/v2/catalog`
 
-The libraries the acting user can borrow from, sorted by name. Empty when nothing is lent to them, so the client can hide borrowing.
+The libraries the acting user can borrow from, sorted by name, except unlisted ones. Empty when nothing listed is lent to them, so the client can hide the catalog.
 
 ```json
 {"libraries": [{"id": "11111111111111111111111111111111", "name": "Movies Alice", "kind": "movie",
@@ -316,7 +319,19 @@ One page of the movies or series of a library lent to the acting user, sorted by
 - `received`: the user sees a copy of the item. `borrowed`: that copy is a borrow. `via`: `null` for the user's own copy, else the user whose copy they see. `canReturn`: the user may remove that copy (see [Copies](#copies-duplicates-and-suspension)).
 - `kept` and `canKeep` (since 3.4.0): the [keeping](#keeping) state of the user's own copy, and whether the user may keep the item now: the library allows keeping, and the user has no copy or has a symlink borrow that is not kept or copying. A user who sees another user's copy cannot keep it.
 - Posters: `Items/{id}/Images/Primary` on Jellyfin, as a plain `<img src>` (Jellyfin 12.4 serves it without an `Authorization` header, but answers 404 with the token of a user without access).
-- Errors: `403 not_lendable` when the library is not lent to the user, `400 invalid_request` for malformed parameters.
+- Errors: `403 not_lendable` when the library is not lent to the user or is unlisted, `400 invalid_request` for malformed parameters.
+
+### `GET /plugin/v2/borrows/{itemId}`
+
+Since 3.5.0. Whether the acting user can borrow an item, and its state, for an item the user reached by a direct link without being able to open it (for example from Seerr). `itemId` is the item in the lending library; episodes and seasons resolve to their series. Works for listed and unlisted lending libraries alike. Answers `200`:
+
+```json
+{"itemId": "0123456789abcdef0123456789abcdef", "kind": "movie", "name": "Film", "year": 2004,
+ "received": false, "borrowed": false, "via": null, "canReturn": false, "kept": null, "canKeep": true,
+ "library": null}
+```
+
+The fields are those of `PUT /plugin/v2/borrows/{itemId}`, plus `name` and `year` (`null` when unknown). Errors: `403 not_lendable` when the item does not exist, is not in a library lent to the user, or is not an original entry (they are not told apart), `400 invalid_request` for a malformed ID. Show nothing on errors. It does not check the folder layout: `PUT` may still answer `layout_not_shareable`.
 
 ### `PUT /plugin/v2/borrows/{itemId}`
 
