@@ -29,7 +29,7 @@ The image runs on `linux/amd64` and `linux/arm64`, next to Jellyfin.
 - **Share one title at a time**: from a movie or series page, share it with a user or unshare it, in one click.
 - **Plays everywhere**: shared items sit in the recipient’s own library, so they play in any Jellyfin app.
 - **Borrowing**: administrators can let a library lend, so other users browse it and borrow titles themselves, then return them.
-- **No copies**: shares are hardlinks or symlinks, so they take no extra disk space.
+- **No copies**: shares are hardlinks or symlinks, so they take no extra disk space. A borrower can choose to keep a real copy where the lending library allows it.
 - **Owners and viewers**: administrators choose who owns each library; owners choose who their libraries receive from and lend to.
 - **Safe for your files**: Jellyfin can keep media read-only, the container runs read-only with no capabilities, and deleting a shared item never deletes the owner’s files.
 - **In your language**: English, Italian, Spanish, and Simplified Chinese.
@@ -43,7 +43,7 @@ jellyfin-share has no public port: only Jellyfin talks to it.
 
 ## Requirements
 
-- Jellyfin 12.4 or later in Docker, with the Jellyfin Share plugin 0.8.0.0 or later (plugin API v2). The users' own settings page (Profile → Settings → Jellyfin Share) needs plugin 0.9.0.0 or later, and removing the shares of users deleted in Jellyfin needs plugin 0.10.0.0 or later.
+- Jellyfin 12.4 or later in Docker, with the Jellyfin Share plugin 0.8.0.0 or later (plugin API v2). The users' own settings page (Profile → Settings → Jellyfin Share) needs plugin 0.9.0.0 or later, removing the shares of users deleted in Jellyfin needs plugin 0.10.0.0 or later, and keeping borrows needs plugin 0.11.0.0 or later.
 - Media on Linux-local storage that both containers can mount.
 - Movie and series libraries laid out as described in [Library layout](#library-layout).
 
@@ -176,6 +176,7 @@ In **Dashboard → Plugins → Jellyfin Share**, an administrator configures eve
 - **Owners can change their libraries** (on by default): owners change receiving and lending of the libraries they own themselves, in their own settings (see [Usage](#usage)). Only administrators choose owners. Turn it off in the plugin settings to manage everything yourself.
 - **Receives shares** sets whether the library receives shares for its owners, from everyone or only from chosen users. You can share only with users who **own** a library that receives from you, and the share goes there: the one the fewest users can access, then the first by name. **Manage sharing** shows, next to each user, everyone who will see the item.
 - **Lends** (off by default) lets users borrow from the library themselves, everyone or only chosen users. Borrowers see the library's titles and posters in a catalog. A user can borrow only into a library they own that receives. Users who can already access the library, and users with **Enable access to all libraries**, never borrow or receive. Turn lending on only for libraries whose titles you are happy for those users to see.
+- **Borrowers can keep a copy** (off by default, with **Lends**) lets borrowers keep a symlink borrow: jellyfin-share copies the files into their library, so they keep the title when the original is deleted. The copy uses their disk space. It does not follow later changes to the original, such as an upgraded file. Hardlink borrows keep their files anyway.
 - **No duplicates**: nobody gets an item they already see, through their own library or one they view. When a new share or borrow makes another user's copy unnecessary (everyone who sees it now sees the new one), that copy is paused, and it comes back when the new one is removed.
 - Settings refer to users and libraries by ID, so renaming users changes nothing. Renaming a library gives it a new ID in Jellyfin: jellyfin-share recognizes it by its folders and keeps its settings. An owner who was deleted or lost access is ignored, and the settings page shows why.
 - Removing a library in Jellyfin deletes no file, and neither does jellyfin-share: shares in it stay on disk, and the log says what is left. Add a library with the same folders to get it back with its settings.
@@ -250,7 +251,7 @@ With `LINK_MODE=auto`, each share uses a hardlink when the owner’s and the rec
 | Storage | One filesystem | Any local filesystems |
 | Mounts | One mount of the common parent folder | One mount per user folder, identical in both containers |
 | Episodes added after sharing | Not shared: unshare and share again | Appear automatically |
-| Original deleted | The recipient keeps the files | The share is removed automatically |
+| Original deleted | The recipient keeps the files | The share is removed automatically, unless the borrower kept a copy |
 
 ### Hardlinks
 
@@ -281,7 +282,7 @@ Large libraries may exceed the host’s inotify limit. The log then says so, and
 
 Sign in to Jellyfin Web, open a movie or series you own, select **Manage sharing**, and choose **Share** or **Unshare** next to a user. Jellyfin may take a moment to show the change in the recipient’s library.
 
-If a library is lent to you, select **Borrow** on the home page or a library view, pick the library, and choose **Borrow** next to a title. It appears in your library shortly. Choose **Return** there, or on the item’s page under the same button, to remove it again. Owners of the library a share or borrow is in can return it; viewers cannot. Owners of the original see borrowers in **Manage sharing** and can remove a borrow with **Unshare**.
+If a library is lent to you, select **Borrow** on the home page or a library view, pick the library, and choose **Borrow** next to a title. It appears in your library shortly. Choose **Return** there, or on the item’s page under the same button, to remove it again. Where the library allows it, **Keep** next to a symlink borrow copies it into your library, so it stays when the original is deleted; it stays playable while it copies, and **Return** deletes the copy. Owners of the library a share or borrow is in can return it; viewers cannot. Owners of the original see borrowers in **Manage sharing** and can remove a borrow with **Unshare**.
 
 Your own settings are under your profile, **Settings → Jellyfin Share**: whether to show the **Manage sharing** and **Borrow** buttons, and, for the libraries you own, whether they receive shares and lend, and from or to whom. A summary shows its effect as you change it: owners, viewers, who receives into each library, and who can borrow from it. Hiding the buttons changes nothing else: you still receive shares.
 

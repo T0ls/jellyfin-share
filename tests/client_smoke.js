@@ -70,7 +70,7 @@ const responses = {
           viewers: [{ id: C, name: 'Carol' }] }] }],
     Me: [200, { revision: 3, canEdit: true, preferences: { showControls: true }, users: [], libraries: [
         { id: '1'.repeat(32), name: 'Alice Movies', kind: 'movie',
-          setting: { owners: [C], receive: true, lend: true, lendTo: [B] },
+          setting: { owners: [C], receive: true, lend: true, lendTo: [B], lendKeep: true },
           owners: [{ id: C, name: 'Carol' }], viewers: [{ id: B, name: 'Bob' }],
           receivesFor: [{ id: C, name: 'Carol', from: null }],
           senders: [{ id: B, name: 'Bob', eligible: true, reason: null }],
@@ -80,9 +80,9 @@ const responses = {
     Catalog: [200, { libraries: [{ id: '1'.repeat(32), name: 'Alice Movies', kind: 'movie', owners: [] }] }],
     CatalogPage: [200, { startIndex: 0, total: 2, items: [
         { id: '2'.repeat(32), name: 'Film', year: 2004, kind: 'movie', received: true, borrowed: true,
-          via: { id: B, name: 'Bob' }, canReturn: false },
+          via: { id: B, name: 'Bob' }, canReturn: false, kept: 'copying', canKeep: false },
         { id: '3'.repeat(32), name: 'Other', year: null, kind: 'movie', received: false, borrowed: false,
-          via: null, canReturn: false }] }],
+          via: null, canReturn: false, kept: null, canKeep: true }] }],
 };
 const errors = [];
 process.on('unhandledRejection', error => errors.push(String(error && error.stack || error)));

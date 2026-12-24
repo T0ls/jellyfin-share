@@ -56,6 +56,8 @@ SWEEP_INTERVAL = 300
 MASS_CLEANUP_MIN = 3
 # Library notification retries back off exponentially up to this many seconds.
 RETRY_MAX = 3600
+# Keeping a borrow needs this much free space beyond the item's size (bytes).
+KEEP_MARGIN = 1 << 30
 # Hardlink errors after which LINK_MODE=auto shares the entry as a symlink instead.
 HARDLINK_FALLBACK = frozenset((errno.EXDEV, errno.EPERM, errno.EMLINK, errno.EOPNOTSUPP, errno.ENOTSUP))
 # renameat2 errors meaning the kernel, filesystem, or libc lacks RENAME_NOREPLACE.
@@ -115,6 +117,20 @@ def snapshot(path):
     if result["."] is not None and result["."][2] == stat.S_IFDIR:
         visit(path)
     return result
+
+
+def tree_size(path):
+    if not path.is_dir():
+        return path.lstat().st_size
+    return sum((Path(folder) / name).lstat().st_size for folder, _, files in os.walk(path) for name in files)
+
+
+def gib(size):
+    return f"{size / (1 << 30):.1f} GiB"
+
+
+class KeepCancelled(Exception):
+    """A copy for keeping a borrow is no longer wanted (returned, removed, or the service is stopping)."""
 
 
 def same_filesystem(first, second):
@@ -278,7 +294,7 @@ class Directory:
         return json.dumps([sorted(self.users.items()), self.report], sort_keys=True)
 
 
-SETTING_KEYS = {"owners", "receive", "receiveFrom", "lend", "lendTo"}
+SETTING_KEYS = {"owners", "receive", "receiveFrom", "lend", "lendTo", "lendKeep"}
 DEFAULT_PREFERENCES = {"showControls": True}
 
 
@@ -315,7 +331,13 @@ def check_setting(value):
             if not enabled or ids is None:
                 return None
             setting[key] = ids
-    return {key: setting[key] for key in ("owners", "receive", "receiveFrom", "lend", "lendTo") if key in setting}
+    keep = value.get("lendKeep", False)
+    if not isinstance(keep, bool) or (keep and not lend):
+        return None
+    if keep:
+        setting["lendKeep"] = True
+    return {key: setting[key] for key in ("owners", "receive", "receiveFrom", "lend", "lendTo", "lendKeep")
+            if key in setting}
 
 
 def check_legacy_setting(value):
@@ -618,6 +640,8 @@ class ShareService:
         self.library_ids = None  # Jellyfin library IDs at the last rebuild, to notice removed libraries
         self.last_read = None
         self.worker = threading.Thread(target=self.notify, name="library-notifications", daemon=True)
+        self.keep_wake = threading.Event()
+        self.keeper = threading.Thread(target=self.keep_loop, name="keep-copies", daemon=True)
 
     def load_state(self):
         if not self.state_file.exists():
@@ -636,11 +660,16 @@ class ShareService:
                         or not original.is_relative_to(source) or ".." in original.parts
                         or share["kind"] not in ("movies", "tv")
                         or not isinstance(share["owner"], str) or not isinstance(share["recipient"], str)
-                        or share["mode"] not in ("symlink", "hardlink")
+                        or share["mode"] not in ("symlink", "hardlink", "copy")
                         or share["phase"] not in ("creating", "active", "removing", "suspended")
                         or not isinstance(share["snapshot"], dict)
                         or not isinstance(share.get("borrowed", False), bool)):
                     raise ValueError("invalid share")
+                keep = share.get("keep")
+                if keep is not None and (not isinstance(keep, dict)
+                                         or keep.get("state") not in ("copying", "publishing", "failed")
+                                         or not re.fullmatch(r"\.jellyfin-share-[a-f0-9]{32}", str(keep.get("stage")))):
+                    raise ValueError("invalid keep state")
             libraries = state.setdefault("libraries", {"revision": 0, "settings": {}})
             preferences = state.setdefault("preferences", {})
             if (not isinstance(libraries.get("ownerEditing", True), bool) or not isinstance(preferences, dict)
@@ -1076,6 +1105,7 @@ class ShareService:
                 result.append({**directory.person(user_id), "shared": own is not None,
                                "borrowed": bool(own and own.get("borrowed")),
                                "suspended": bool(own and own["phase"] == "suspended"),
+                               "kept": self.kept(own),
                                "via": directory.person(via) if via else None,
                                "viewers": [directory.person(viewer) for viewer in viewers]})
             return result
@@ -1258,13 +1288,15 @@ class ShareService:
         """Callers hold the lock."""
         return {"itemId": item_id, "kind": KIND_LABELS[kind], **self.copy_state(user_id, source, directory)}
 
-    def borrow(self, user_id, item_id, directory):
+    def borrow(self, user_id, item_id, directory, keep=False):
         loans = directory.lending.get(user_id, ())
         found = self.lent_item(item_id, [loan.info for loan in loans])
         if found is None:
             raise ApiError(403, "not_lendable", "This item is not in a library lent to you")
         info, holder, item, kind, path, item_id = found
         loan = directory.loan(user_id, info.library.id)
+        if keep and not self.lends_keep(info.library.id):
+            raise ApiError(403, "not_keepable", "This library does not let borrowers keep its items")
         try:
             with self.lock:
                 source = self.lent_original(info, path)
@@ -1277,6 +1309,8 @@ class ShareService:
                 if self.lent_original(info, path) is None:
                     raise ApiError(403, "not_lendable", "Only original entries can be borrowed")
                 self.create(user_id, user_id, kind, source, path, directory, loan.target, borrowed=True)
+                if keep:
+                    self.start_keep(self.own_copy(user_id, source))
                 return self.borrow_state(user_id, item_id, kind, source, directory)
         except OSError as exc:
             raise filesystem_error(exc) from exc
@@ -1334,12 +1368,161 @@ class ShareService:
                         "from": None if borrowed else directory.person(record["owner"]),
                         "by": directory.person(record["recipient"]),
                         "canReturn": self.may_remove(user_id, record, directory),
+                        "kept": self.kept(record),
                         "library": self.library_ref(directory.library_at(Path(record["source"])))}
                 if give_back:
                     self.give_back(user_id, [record], directory)
                 return body
         except OSError as exc:
             raise filesystem_error(exc) from exc
+
+    # --- Keeping borrowed copies (docs/plugin-api.md, "Keeping") ----------------------------------------
+
+    @staticmethod
+    def kept(record):
+        if record is None:
+            return None
+        if record["mode"] == "copy":
+            return "kept"
+        return {"copying": "copying", "publishing": "copying", "failed": "failed"}.get(
+            record.get("keep", {}).get("state"))
+
+    def lends_keep(self, library_id):
+        return bool(self.state["libraries"]["settings"].get(library_id, {}).get("lendKeep"))
+
+    def can_keep(self, user_id, source, own, directory):
+        """Whether the user may keep the source now: their symlink borrow, or a borrow that would be one."""
+        lender = directory.library_at(source)
+        loan = lender and directory.loan(user_id, lender.library.id)
+        if not loan or not self.lends_keep(lender.library.id):
+            return False
+        if own is not None:
+            return (bool(own.get("borrowed")) and own["phase"] == "active" and own["mode"] == "symlink"
+                    and self.kept(own) in (None, "failed"))
+        if self.mode != "auto":
+            return self.mode == "symlink"
+        try:
+            return not same_filesystem(source, loan.target.locations[0])
+        except OSError:
+            return False
+
+    def start_keep(self, record):
+        """Queue the copy that replaces a symlink borrow. Callers hold the lock."""
+        if record is None:
+            raise ApiError(403, "not_keepable", "You can keep only your own borrows")
+        if self.kept(record) in ("kept", "copying"):
+            return
+        if not record.get("borrowed") or record["phase"] != "active":
+            raise ApiError(403, "not_keepable", "You can keep only your own borrows")
+        if record["mode"] != "symlink":
+            raise ApiError(403, "not_keepable", "This borrow keeps its files already when the original is deleted")
+        source, target = self.paths(record)
+        needed = tree_size(source) + KEEP_MARGIN
+        free = shutil.disk_usage(target.parent).free
+        if free < needed:
+            raise ApiError(507, "insufficient_space", f"Keeping this item needs {gib(needed)} free in your library, "
+                                                      f"and {gib(free)} is free")
+        record["keep"] = {"state": "copying", "stage": ".jellyfin-share-" + uuid4().hex}
+        self.save()
+        log.info("Keeping %s: copying it from %s", target, source)
+        self.keep_wake.set()
+
+    def keep_loop(self):
+        while not self.stop.is_set():
+            self.process_keeps()
+            self.keep_wake.wait(60)
+            self.keep_wake.clear()
+
+    def process_keeps(self):
+        """Copy the borrows waiting to be kept, one at a time. Tests call it directly instead of the thread."""
+        while not self.stop.is_set():
+            with self.lock:
+                record = next((r for r in self.state["shares"] if r.get("keep", {}).get("state") == "copying"), None)
+            if record is None:
+                return
+            self.run_keep(record)
+
+    def run_keep(self, record):
+        keep = record["keep"]
+        source, target = self.paths(record)
+        stage = entry(target.parent, keep["stage"])
+        staged = stage / "entry"
+
+        def wanted():
+            return (not self.stop.is_set() and record.get("keep") is keep
+                    and any(r is record for r in self.state["shares"]))
+
+        def copy_file(origin, destination, **kwargs):
+            if not wanted():
+                raise KeepCancelled
+            return shutil.copy2(origin, destination, **kwargs)
+
+        try:
+            with self.lock:
+                if not wanted():
+                    return
+                if identity(stage) is not None:
+                    shutil.rmtree(stage)  # left by an interrupted copy: start over
+                stage.mkdir(mode=0o700)
+            # The copy runs without the lock; wanted() stops it between files.
+            if source.is_dir():
+                shutil.copytree(source, staged, symlinks=True, copy_function=copy_file)
+            else:
+                copy_file(source, staged)
+            with self.lock:
+                if not wanted():
+                    raise KeepCancelled
+                if snapshot(target) != record["snapshot"]:
+                    raise ApiError(409, "conflict", "The borrowed copy changed while it was being copied")
+                keep["state"], keep["snapshot"] = "publishing", snapshot(staged)
+                self.save()
+                self.publish_keep(record)
+        except (KeepCancelled, OSError, HTTPException) as exc:
+            with self.lock:
+                if keep["state"] == "publishing":
+                    log.error("Could not finish keeping %s: %s. It is retried on the next start", target, exc)
+                    return
+                shutil.rmtree(stage, ignore_errors=True)
+                if isinstance(exc, KeepCancelled) or not wanted():
+                    return  # removed meanwhile, or stopping: an unfinished copy starts over on the next start
+                detail = exc.detail if isinstance(exc, HTTPException) else exc
+                keep.update(state="failed", error=str(detail))
+                with suppress(OSError):
+                    self.save()
+                log.warning("Could not keep %s: %s. It stays a link to the original", target, detail)
+
+    def publish_keep(self, record):
+        """Replace the symlink with the finished copy. Callers hold the lock; the keep state is publishing."""
+        keep = record["keep"]
+        _, target = self.paths(record)
+        stage = entry(target.parent, keep["stage"])
+        current = identity(target)
+        if current is not None and current != keep["snapshot"]["."]:
+            if record.get("placeholder") and current[2] == stat.S_IFDIR:
+                target.rmdir()  # empty placeholder of an interrupted publish
+            elif current == record["snapshot"]["."]:
+                target.unlink()  # the symlink being replaced
+            else:
+                raise ApiError(409, "conflict", f"{target} changed while it was being kept")
+        if identity(target) is None:
+            self.publish(record, stage / "entry", target)
+        record["mode"], record["snapshot"] = "copy", keep["snapshot"]
+        record.pop("placeholder", None)
+        del record["keep"]
+        self.save()
+        with suppress(OSError):
+            stage.rmdir()
+        self.queue_update(target, "Modified")
+        log.info("Kept %s: it no longer depends on the original", target)
+
+    def recover_keeps(self):
+        """Finish copies interrupted while replacing their symlink. Callers hold the lock."""
+        for record in [r for r in self.state["shares"] if r.get("keep", {}).get("state") == "publishing"]:
+            try:
+                self.publish_keep(record)
+            except (OSError, HTTPException) as exc:
+                detail = exc.detail if isinstance(exc, HTTPException) else exc
+                log.error("Could not finish keeping %s: %s. It is retried on the next start", record["target"], detail)
 
     # --- Copies: who sees them, who may remove them, suspension and restore ----------------------------
 
@@ -1366,10 +1549,13 @@ class ShareService:
         """What the user sees of the source's copies: received, borrowed, via, canReturn, library."""
         copies = self.visible_copies(user_id, source, directory)
         record = copies[0] if copies else None
+        own = record if record and record["recipient"] == user_id else None
         info = directory.library_at(Path(record["target"])) if record else None
         return {"received": record is not None, "borrowed": bool(record and record.get("borrowed")),
                 "via": directory.person(record["recipient"]) if record and record["recipient"] != user_id else None,
                 "canReturn": any(self.may_remove(user_id, copy, directory) for copy in copies),
+                "kept": self.kept(own),
+                "canKeep": (record is None or own is not None) and self.can_keep(user_id, source, own, directory),
                 "library": self.library_ref(info)}
 
     def covered(self, record, source, directory, active):
@@ -1384,7 +1570,9 @@ class ShareService:
         """Suspend the source's copies that a new copy made redundant. Callers hold the lock."""
         for record in [r for r in self.state["shares"] if r["source"] == str(source) and r["phase"] == "active"]:
             active = [r for r in self.state["shares"] if r["source"] == str(source) and r["phase"] == "active"]
-            if record is keep or not self.covered(record, source, directory, active):
+            if record is keep or "keep" in record or record["mode"] == "copy":
+                continue  # suspending a kept copy would delete real data
+            if not self.covered(record, source, directory, active):
                 continue
             try:
                 self.unlink_copy(record)
@@ -1812,6 +2000,9 @@ class ShareService:
             self.schedule_cleanup()
         self.worker.start()
         self.wake.set()
+        with self.lock:
+            self.recover_keeps()
+        self.keeper.start()
 
     def uses_symlinks(self):
         return self.mode == "symlink" or any(s["mode"] == "symlink" for s in self.state["shares"])
@@ -1856,6 +2047,10 @@ class ShareService:
             timer.join()
         if self.worker.is_alive():
             self.worker.join()
+        self.keep_wake.set()
+        if self.keeper.is_alive():
+            # A copy stops between files; an unfinished one starts over on the next start.
+            self.keeper.join(5)
         self.http.close()
         self.lock_file.close()
 
@@ -1934,6 +2129,7 @@ class LibrarySetting(BaseModel):
     receiveFrom: list[str] | None = None
     lend: bool = False
     lendTo: list[str] | None = None
+    lendKeep: bool | None = None
 
 
 class LibrarySettings(BaseModel):
@@ -1949,6 +2145,7 @@ class MyLibrarySetting(BaseModel):
     receiveFrom: list[str] | None = None
     lend: bool = False
     lendTo: list[str] | None = None
+    lendKeep: bool | None = None
 
 
 class MyLibrarySettings(BaseModel):
@@ -2061,8 +2258,8 @@ def my_changes(body):
         change = value.model_dump(exclude_none=True)
         if library_id is None or library_id in changes or check_setting({"owners": [], **change}) is None:
             raise ApiError(400, "invalid_request", f"Invalid setting for library {key}. Library and user IDs must "
-                                                   "be Jellyfin IDs, and receiveFrom and lendTo need receive and "
-                                                   "lend")
+                                                   "be Jellyfin IDs, receiveFrom needs receive, and lendTo and "
+                                                   "lendKeep need lend")
         changes[library_id] = change
     return changes
 
@@ -2110,8 +2307,8 @@ def library_settings(body):
         setting = check_setting(value.model_dump(exclude_none=True))
         if library_id is None or setting is None or library_id in settings:
             raise ApiError(400, "invalid_request", f"Invalid setting for library {key}. Library and user IDs must "
-                                                   "be Jellyfin IDs, and receiveFrom and lendTo need receive and "
-                                                   "lend")
+                                                   "be Jellyfin IDs, receiveFrom needs receive, and lendTo and "
+                                                   "lendKeep need lend")
         settings[library_id] = setting
     return settings
 
@@ -2150,6 +2347,13 @@ def plugin_borrow(item_id: str, authorization: str | None = Header(default=None)
                   x_jellyfin_user_id: str | None = Header(default=None)):
     service, directory, user_id = member_context(authorization, x_jellyfin_user_id)
     return service.borrow(user_id, item_id, directory)
+
+
+@app.put(PLUGIN_PREFIX + "/borrows/{item_id}/keep")
+def plugin_keep(item_id: str, authorization: str | None = Header(default=None),
+                x_jellyfin_user_id: str | None = Header(default=None)):
+    service, directory, user_id = member_context(authorization, x_jellyfin_user_id)
+    return service.borrow(user_id, item_id, directory, keep=True)
 
 
 @app.delete(PLUGIN_PREFIX + "/borrows/{item_id}")

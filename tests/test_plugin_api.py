@@ -95,7 +95,7 @@ def test_share_round_trip(film, client):
     state = call(client, "GET", f"/items/{item_id(1)}").json()
     assert state == {"itemId": item_id(1), "kind": "movie",
                      "recipients": [{"id": BOB, "name": "Bob", "shared": False, "borrowed": False,
-                                     "suspended": False, "via": None, "viewers": [{"id": BOB, "name": "Bob"}]}]}
+                                     "suspended": False, "kept": None, "via": None, "viewers": [{"id": BOB, "name": "Bob"}]}]}
 
     response = call(client, "PUT", f"/items/{item_id(1)}/shares/{BOB}")
     assert response.status_code == 200 and response.headers["cache-control"] == "no-store"

@@ -147,6 +147,9 @@
             borrowedTitle: 'Borrowed {name}. It appears in {library} shortly.',
             borrowedTitleYourLibrary: 'Borrowed {name}. It appears in your library shortly.',
             returnedTitle: 'Returned {name}.',
+            keep: 'Keep', keeping: 'Keeping…', kept: 'Kept', copying: 'copying…', keepTitle: 'Keep a copy of {name}',
+            keepStarted: 'Copying {name} into your library. It stays playable meanwhile.',
+            keepFailed: 'The copy failed. Try Keep again.',
             noTitleMatches: 'No title matches your search.', nothingToLend: 'This library has nothing to lend.',
             noLentLibrary: 'No library is lent to you at the moment.',
             reason_owns_no_library: 'owns no library of this kind',
@@ -162,6 +165,7 @@
             buttonsHidden: 'The Share and Borrow buttons are hidden. Turn them back on here.',
             ownNoLibrary: 'You own no library. An administrator chooses library owners.',
             adminManages: 'An administrator manages the settings of your libraries.',
+            lendsKeep: 'Borrowers can keep a copy (it uses their disk space)',
             receivesShares: 'Receives shares', lends: 'Lends: users can borrow from it',
             save: 'Save', saving: 'Saving…', saved: 'Saved.',
             settingsConflict: 'Your library settings changed in the meantime. Close and reopen this window to see them.',
@@ -195,6 +199,9 @@
             borrowedTitle: '{name} preso in prestito. A breve compare in {library}.',
             borrowedTitleYourLibrary: '{name} preso in prestito. A breve compare nella tua libreria.',
             returnedTitle: '{name} restituito.',
+            keep: 'Tieni', keeping: 'Copia…', kept: 'Tenuto', copying: 'copia in corso…', keepTitle: 'Tieni una copia di {name}',
+            keepStarted: 'Copio {name} nella tua libreria. Intanto resta guardabile.',
+            keepFailed: 'Copia non riuscita. Riprova con Tieni.',
             noTitleMatches: 'Nessun titolo corrisponde alla ricerca.',
             nothingToLend: 'Questa libreria non ha nulla da prestare.',
             noLentLibrary: 'Al momento non ti viene prestata nessuna libreria.',
@@ -212,6 +219,7 @@
             buttonsHidden: 'I pulsanti di condivisione e prestito sono nascosti. Puoi riattivarli da qui.',
             ownNoLibrary: 'Non possiedi nessuna libreria. I proprietari delle librerie li sceglie un amministratore.',
             adminManages: 'Le impostazioni delle tue librerie le gestisce un amministratore.',
+            lendsKeep: 'Chi prende in prestito può tenerne una copia (usa il suo spazio)',
             receivesShares: 'Riceve condivisioni', lends: 'Presta: gli utenti possono prendere in prestito da qui',
             save: 'Salva', saving: 'Salvataggio…', saved: 'Salvato.',
             settingsConflict: 'Le impostazioni delle librerie sono cambiate nel frattempo. Chiudi e riapri questa '
@@ -247,6 +255,9 @@
             borrowedTitle: 'Has tomado prestado {name}. Aparecerá en breve en {library}.',
             borrowedTitleYourLibrary: 'Has tomado prestado {name}. Aparecerá en breve en tu biblioteca.',
             returnedTitle: 'Has devuelto {name}.',
+            keep: 'Conservar', keeping: 'Copiando…', kept: 'Conservado', copying: 'copiando…', keepTitle: 'Conservar una copia de {name}',
+            keepStarted: 'Copiando {name} en tu biblioteca. Mientras tanto se puede seguir viendo.',
+            keepFailed: 'La copia falló. Vuelve a pulsar Conservar.',
             noTitleMatches: 'Ningún título coincide con la búsqueda.',
             nothingToLend: 'Esta biblioteca no tiene nada que prestar.',
             noLentLibrary: 'Ahora mismo no tienes ninguna biblioteca prestada.',
@@ -265,6 +276,7 @@
                 + 'aquí.',
             ownNoLibrary: 'No eres propietario de ninguna biblioteca. Un administrador elige a los propietarios.',
             adminManages: 'Un administrador gestiona la configuración de tus bibliotecas.',
+            lendsKeep: 'Quien toma prestado puede conservar una copia (usa su espacio)',
             receivesShares: 'Recibe contenido compartido', lends: 'Presta: los usuarios pueden tomar prestado de ella',
             save: 'Guardar', saving: 'Guardando…', saved: 'Guardado.',
             settingsConflict: 'La configuración de tus bibliotecas cambió mientras tanto. Cierra y vuelve a abrir '
@@ -298,6 +310,9 @@
             borrowedTitle: '已借用 {name}，稍后会出现在 {library} 中。',
             borrowedTitleYourLibrary: '已借用 {name}，稍后会出现在你的媒体库中。',
             returnedTitle: '已归还 {name}。',
+            keep: '保留', keeping: '正在复制…', kept: '已保留', copying: '正在复制…', keepTitle: '保留 {name} 的副本',
+            keepStarted: '正在将 {name} 复制到你的媒体库，期间仍可播放。',
+            keepFailed: '复制失败，请再次点击保留。',
             noTitleMatches: '没有匹配的标题。', nothingToLend: '此媒体库没有可出借的内容。',
             noLentLibrary: '目前没有向你出借的媒体库。',
             reason_owns_no_library: '没有此类型的媒体库',
@@ -313,6 +328,7 @@
             buttonsHidden: '共享和借用按钮已隐藏，可在此处重新开启。',
             ownNoLibrary: '你没有任何媒体库。媒体库所有者由管理员指定。',
             adminManages: '你的媒体库设置由管理员管理。',
+            lendsKeep: '借用者可以保留副本（占用其磁盘空间）',
             receivesShares: '接收共享', lends: '出借：用户可以从中借用',
             save: '保存', saving: '正在保存…', saved: '已保存。',
             settingsConflict: '你的媒体库设置已被更改。请关闭并重新打开此窗口查看。',
@@ -941,17 +957,25 @@
             } else if (entry.received) {
                 const badge = document.createElement('span');
                 badge.className = 'jfs-badge jfs-badge-shared';
-                badge.textContent = t(entry.borrowed ? 'borrowed' : 'sharedWithYou');
+                badge.textContent = t(entry.kept === 'kept' ? 'kept' : entry.borrowed ? 'borrowed' : 'sharedWithYou');
                 state.append(badge);
+                if (entry.kept === 'copying') state.append(' ', t('copying'));
+                if (entry.kept === 'failed') state.append(' ', t('keepFailed'));
             } else {
                 state.textContent = t('available');
             }
             button.hidden = entry.received && !entry.canReturn;
             button.className = `raised emby-button jfs-action${entry.received ? '' : ' button-submit'}`;
-            button.textContent = t(busy ? (entry.received ? 'returning' : 'borrowing')
+            button.textContent = t(busy === true ? (entry.received ? 'returning' : 'borrowing')
                 : (entry.received ? 'return' : 'borrow'));
             button.setAttribute('aria-label', t(entry.received ? 'returnTitle' : 'borrowTitle', { name: entry.name }));
+            keep.hidden = entry.canKeep !== true;
+            keep.textContent = t(busy === 'keep' ? 'keeping' : 'keep');
+            keep.setAttribute('aria-label', t('keepTitle', { name: entry.name }));
         };
+        const keep = document.createElement('button');
+        keep.type = 'button';
+        keep.className = 'raised emby-button jfs-action jfs-keep';
         paint(false);
         button.addEventListener('click', async () => {
             button.disabled = true;
@@ -965,6 +989,8 @@
                 entry.borrowed = result?.borrowed === true;
                 entry.via = result?.via || null;
                 entry.canReturn = result?.canReturn === true;
+                entry.kept = result?.kept ?? null;
+                entry.canKeep = result?.canKeep === true;
                 setStatus(!entry.received ? t('returnedTitle', { name: entry.name })
                     : result.library?.name ? t('borrowedTitle', { name: entry.name, library: result.library.name })
                         : t('borrowedTitleYourLibrary', { name: entry.name }), 'success');
@@ -975,7 +1001,27 @@
                 paint(false);
             }
         });
-        row.append(poster(entry), who, button);
+        keep.addEventListener('click', async () => {
+            keep.disabled = button.disabled = true;
+            paint('keep');
+            setStatus('');
+            try {
+                const result = await api(SERVER, `JellyfinShare/Borrows/${encodeURIComponent(entry.id)}/Keep`,
+                    { method: 'PUT', signal });
+                if (signal.aborted) return;
+                Object.assign(entry, { received: result?.received === true, borrowed: result?.borrowed === true,
+                    via: result?.via || null, canReturn: result?.canReturn === true, kept: result?.kept ?? null,
+                    canKeep: result?.canKeep === true });
+                setStatus(t('keepStarted', { name: entry.name }), 'success');
+            } catch (error) {
+                if (!signal.aborted) setStatus(error.message, 'error');
+            } finally {
+                keep.disabled = button.disabled = false;
+                paint(false);
+            }
+        });
+        // shortcut: progress shows when the catalog is reopened, no polling; poll if users miss it.
+        row.append(poster(entry), who, keep, button);
         return row;
     }
 
@@ -1212,6 +1258,7 @@
                 receive: state.receive, lend: state.lend,
                 ...(state.receive && Array.isArray(state.receiveFrom) ? { receiveFrom: state.receiveFrom } : {}),
                 ...(state.lend && Array.isArray(state.lendTo) ? { lendTo: state.lendTo } : {}),
+                ...(state.lend && state.lendKeep ? { lendKeep: true } : {}),
             }])),
         });
         const showSummaries = result => {
@@ -1237,7 +1284,7 @@
             const setting = entry.setting || {};
             const state = edits[entry.id] = {
                 receive: setting.receive !== false, receiveFrom: setting.receiveFrom ?? null,
-                lend: setting.lend === true, lendTo: setting.lendTo ?? null,
+                lend: setting.lend === true, lendTo: setting.lendTo ?? null, lendKeep: setting.lendKeep === true,
             };
             const section = document.createElement('li');
             section.className = 'jfs-library';
@@ -1258,14 +1305,22 @@
                 changed();
             });
             const lend = checkbox(state.lend, readOnly);
+            const lendKeep = checkbox(state.lendKeep, readOnly);
+            lendKeep.addEventListener('change', () => {
+                state.lendKeep = lendKeep.checked;
+                changed();
+            });
+            const keepField = field(t('lendsKeep'), lendKeep);
+            keepField.hidden = !state.lend;
             lend.addEventListener('change', () => {
                 state.lend = lend.checked;
+                keepField.hidden = !state.lend;
                 lendTo.repaint();
                 changed();
             });
             summaries[entry.id] = summary(entry);
             section.append(heading, field(t('receivesShares'), receive), receiveFrom,
-                field(t('lends'), lend), lendTo, summaries[entry.id]);
+                field(t('lends'), lend), keepField, lendTo, summaries[entry.id]);
             rows.append(section);
         }
 

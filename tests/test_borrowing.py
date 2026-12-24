@@ -7,8 +7,8 @@ from app import main
 from conftest import ADMIN, ALICE, BOB, LIBRARIES, PERSONAL, PLUGIN_TOKEN, owned_by, write
 
 AUTH = {"Authorization": f"Bearer {PLUGIN_TOKEN}"}
-NONE = {"received": False, "borrowed": False, "via": None, "canReturn": False}
-MINE = {"received": True, "borrowed": True, "via": None, "canReturn": True}
+NONE = {"received": False, "borrowed": False, "via": None, "canReturn": False, "kept": None, "canKeep": False}
+MINE = {"received": True, "borrowed": True, "via": None, "canReturn": True, "kept": None, "canKeep": False}
 # Library IDs from FakeJellyfin: Alice Movies 1, Alice Shows 2, Bob Movies 3, Bob Shows 4.
 ALICE_MOVIES, ALICE_SHOWS, BOB_MOVIES = f"{1:032x}", f"{2:032x}", f"{3:032x}"
 FILM, OTHER, COPY, SERIES, EPISODE, RECEIVED = ("1" * 32, "2" * 32, "3" * 32, "4" * 32, "5" * 32, "6" * 32)
@@ -206,7 +206,7 @@ def test_borrow_and_return(make_service, media, client, mode):
     assert ok(call(client, "GET", f"/catalog/{ALICE_MOVIES}"))["items"][0]["borrowed"] is True
     # The owner sees the borrow.
     assert ok(call(client, "GET", f"/items/{FILM}", user=ALICE))["recipients"] == [
-        {"id": BOB, "name": "Bob", "shared": True, "borrowed": True, "suspended": False, "via": None,
+        {"id": BOB, "name": "Bob", "shared": True, "borrowed": True, "suspended": False, "kept": None, "via": None,
          "viewers": [{"id": BOB, "name": "Bob"}]}]
     assert ok(call(client, "DELETE", f"/borrows/{FILM}")) == {"itemId": FILM, "kind": "movie", **NONE,
                                                               "library": None}
@@ -285,7 +285,7 @@ def test_received_borrow_by_the_users_copy(lent, client):
     error(call(client, "GET", f"/received/{COPY}"), 404, "not_received")
     ok(call(client, "PUT", f"/borrows/{FILM}"))
     expected = {"itemId": COPY, "kind": "movie", "borrowed": True, "from": None, "by": {"id": BOB, "name": "Bob"},
-                "canReturn": True, "library": {"id": ALICE_MOVIES, "name": "Alice Movies"}}
+                "canReturn": True, "kept": None, "library": {"id": ALICE_MOVIES, "name": "Alice Movies"}}
     assert ok(call(client, "GET", f"/received/{COPY}")) == expected
     assert ok(call(client, "DELETE", f"/received/{COPY}")) == expected
     assert service.state["shares"] == [] and not (roots["bob"]["movies"] / "Film").exists()

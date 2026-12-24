@@ -62,6 +62,16 @@ The catalog and borrow routes read items of the lending library as a user who ca
 
 Owners of the lending library see the borrower among the item's recipients, with `borrowed: true`, and can remove the borrow with the usual unshare.
 
+### Keeping
+
+Since 3.4.0. A borrow that is a symlink disappears when its original is deleted. A library with `lend: true` and `lendKeep: true` lets borrowers **keep** what they borrow from it: the sidecar copies the files into the borrower's library and replaces the symlink with the copy, so the borrower still has the item after the original is deleted. The copy takes disk space in the borrower's library.
+
+- Only symlink borrows can be kept. A hardlink borrow already keeps its files when the original is deleted: it reports `canKeep: false`.
+- The borrower asks with `PUT /plugin/v2/borrows/{itemId}/keep`. The copy runs in the background, and the symlink keeps working until the copy replaces it. Progress is in `kept`: `null` (not kept), `"copying"`, `"failed"` (the borrow is still a symlink, and keeping again retries), or `"kept"`.
+- A kept copy is independent of the original: later changes to the original, such as an upgraded file, are not copied. It is never suspended, though it can make other copies redundant.
+- It is removed like any copy: the owners of the original can unshare it while the original exists, and the borrower and the owners of the library it is in can return it. Removing it deletes its files. After the original is deleted it stays a borrow, so it can still be returned.
+- Turning `lendKeep` off keeps the copies already kept, and lets copies in progress finish.
+
 ### Copies, duplicates, and suspension
 
 A **copy** is the link a share or a borrow creates. It belongs to its recipient (the borrower, for a borrow). A user **sees** a copy when they can open the library it is in.
@@ -151,7 +161,7 @@ The movie and series libraries, their settings, and what the sidecar derives fro
 - `users`: every enabled user, sorted by name.
 - `ownerEditing` (since 3.1.0): whether owners may change receiving and lending of their libraries (see [Libraries](#libraries)). Default `true`.
 - `kind`: `movie` or `series`. `locations`: the library folders, as in Jellyfin.
-- `setting`: as stored, or `null` when the library is not configured. `owners` is always present, sorted. `receive` and `lend` are always present. `receiveFrom` and `lendTo` are present only when the library receives from or lends to chosen users, sorted. IDs of users deleted or disabled since stay in these lists and are ignored.
+- `setting`: as stored, or `null` when the library is not configured. `owners` is always present, sorted. `receive` and `lend` are always present. `receiveFrom` and `lendTo` are present only when the library receives from or lends to chosen users, sorted. `lendKeep` is present only when `true` (since 3.4.0). IDs of users deleted or disabled since stay in these lists and are ignored.
 - `suggestedOwners`: for a library that is not configured, the owner to preselect (see [Libraries](#libraries)). Empty when configured.
 - `access`: the enabled users who can open the library, sorted by name. Offer these as owners. The others are viewers.
 - `owners`: the effective owners now.
@@ -185,8 +195,9 @@ Replaces the settings. Answers `200` with the same body as `GET`.
 - `owners` is required: a list of user IDs, possibly empty. `receive` defaults to `true`, `lend` to `false`.
 - `receiveFrom` is optional and allowed only with `receive: true`. Leave it out to receive from every user. An empty list receives from nobody, like `receive: false`.
 - `lendTo` is optional and allowed only with `lend: true`. Leave it out to lend to every user. An empty list lends to nobody.
+- `lendKeep` is optional (since 3.4.0) and allowed only with `lend: true`: a boolean that lets borrowers keep what they borrow (see [Keeping](#keeping)). Default `false`. Send it back like the other keys: a setting sent without it turns keeping off.
 - `revision` must equal the current one, or the route answers `409 conflict` without changes: another administrator saved in the meantime. Reload and retry.
-- Settings are checked for form only: a malformed ID, a missing `owners`, an unknown key, or a `receiveFrom` or `lendTo` that is not a list of user IDs or comes without `receive: true` or `lend: true` answer `400 invalid_request`. A setting that cannot apply is saved and reported in `problems`.
+- Settings are checked for form only: a malformed ID, a missing `owners`, an unknown key, a `receiveFrom` or `lendTo` that is not a list of user IDs or comes without `receive: true` or `lend: true`, or a `lendKeep` that is not a boolean or comes without `lend: true` answer `400 invalid_request`. A setting that cannot apply is saved and reported in `problems`.
 - The change applies at once: no refresh is needed. It never moves files.
 
 ### `POST /plugin/v2/libraries/preview`
@@ -229,7 +240,7 @@ Since 3.1.0. Changes receiving and lending of libraries the acting user owns. An
                                                                   "lendTo": ["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]}}}
 ```
 
-- Each listed library's `receive`, `receiveFrom`, `lend`, and `lendTo` replace the stored ones, with the same rules and defaults as in `PUT /plugin/v2/libraries`. `owners` is not accepted. Libraries not listed are unchanged.
+- Each listed library's `receive`, `receiveFrom`, `lend`, `lendTo`, and `lendKeep` replace the stored ones, with the same rules and defaults as in `PUT /plugin/v2/libraries`. `owners` is not accepted. Libraries not listed are unchanged.
 - `403 not_owner` when a listed library is not one the user owns, `403 owner_editing_disabled` when `canEdit` is `false`, `409 conflict` for a stale `revision`, `400 invalid_request` for a malformed body. Nothing is saved then.
 
 ### `POST /plugin/v2/me/libraries/preview`
@@ -250,11 +261,11 @@ The share state of an item for the acting user, who must own it. Episodes and se
   "kind": "movie",
   "recipients": [
     {"id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "name": "Bob", "shared": true, "borrowed": true, "suspended": false,
-     "via": null,
+     "kept": null, "via": null,
      "viewers": [{"id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "name": "Bob"},
                  {"id": "dddddddddddddddddddddddddddddddd", "name": "Carol"}]},
     {"id": "dddddddddddddddddddddddddddddddd", "name": "Carol", "shared": false, "borrowed": false,
-     "suspended": false, "via": {"id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "name": "Bob"},
+     "suspended": false, "kept": null, "via": {"id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "name": "Bob"},
      "viewers": [{"id": "dddddddddddddddddddddddddddddddd", "name": "Carol"}]}
   ]
 }
@@ -263,7 +274,7 @@ The share state of an item for the acting user, who must own it. Episodes and se
 - `itemId`: the item that is actually shared (the movie, or the series for an episode or season).
 - `kind`: `movie` or `series`.
 - `recipients`: the users who can receive this item (see [Libraries](#libraries)), sorted by name, then anyone the item is still shared with who no longer qualifies (so it can be unshared).
-- `shared`: the recipient has their own copy, active, suspended, or with an interrupted unshare pending. Unshare removes it. `borrowed`: that copy is a borrow. `suspended`: that copy is suspended.
+- `shared`: the recipient has their own copy, active, suspended, or with an interrupted unshare pending. Unshare removes it. `borrowed`: that copy is a borrow. `suspended`: that copy is suspended. `kept` (since 3.4.0): that copy's [keeping](#keeping) state, `null` when not kept.
 - `via`: when the recipient sees another user's copy and has no active copy of their own, that user. Offer no Share then: it would answer `409 already_visible`.
 - `viewers`: everyone who sees, or would see, the recipient's copy: the non-all-library users who can open the library it is in, or would go into. The recipient first, then by name. Show them as stacked avatars.
 
@@ -296,13 +307,14 @@ One page of the movies or series of a library lent to the acting user, sorted by
   "total": 132,
   "items": [{"id": "0123456789abcdef0123456789abcdef", "name": "Film", "year": 2004, "kind": "movie",
              "received": true, "borrowed": true, "via": {"id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "name": "Bob"},
-             "canReturn": false}]
+             "canReturn": false, "kept": null, "canKeep": false}]
 }
 ```
 
 - `total` and `startIndex` are Jellyfin's. Entries that cannot be lent are left out of the page, so a page can hold fewer than `limit` items. Page with `startIndex + limit` until it reaches `total`.
 - `year` is `null` when unknown.
 - `received`: the user sees a copy of the item. `borrowed`: that copy is a borrow. `via`: `null` for the user's own copy, else the user whose copy they see. `canReturn`: the user may remove that copy (see [Copies](#copies-duplicates-and-suspension)).
+- `kept` and `canKeep` (since 3.4.0): the [keeping](#keeping) state of the user's own copy, and whether the user may keep the item now: the library allows keeping, and the user has no copy or has a symlink borrow that is not kept or copying. A user who sees another user's copy cannot keep it.
 - Posters: `Items/{id}/Images/Primary` on Jellyfin, as a plain `<img src>` (Jellyfin 12.4 serves it without an `Authorization` header, but answers 404 with the token of a user without access).
 - Errors: `403 not_lendable` when the library is not lent to the user, `400 invalid_request` for malformed parameters.
 
@@ -312,7 +324,8 @@ Borrows an item from the catalog: `itemId` is the item in the lending library. E
 
 ```json
 {"itemId": "0123456789abcdef0123456789abcdef", "kind": "movie", "received": true, "borrowed": true, "via": null,
- "canReturn": true, "library": {"id": "55555555555555555555555555555555", "name": "Movies Bob"}}
+ "canReturn": true, "kept": null, "canKeep": true,
+ "library": {"id": "55555555555555555555555555555555", "name": "Movies Bob"}}
 ```
 
 `library` is the library the visible copy is in. Jellyfin lists a new copy there after its next scan of the path, usually within seconds. Idempotent for the user's own copy. May suspend other copies.
@@ -321,7 +334,13 @@ Errors as for sharing (`layout_not_shareable`, `unsupported_media`, `original_mi
 
 ### `DELETE /plugin/v2/borrows/{itemId}`
 
-Returns the item: removes the copies the user sees and may remove (see [Copies](#copies-duplicates-and-suspension)), whether borrows or shares. Same `itemId` as for `PUT`. Answers `200` with the same body. May restore suspended copies. Idempotent. `403 not_owner` when the user sees a copy they may not remove. It also works after the library stops lending.
+Returns the item: removes the copies the user sees and may remove (see [Copies](#copies-duplicates-and-suspension)), whether borrows or shares, kept copies included. Same `itemId` as for `PUT`. Answers `200` with the same body. May restore suspended copies. Idempotent. `403 not_owner` when the user sees a copy they may not remove. It also works after the library stops lending.
+
+### `PUT /plugin/v2/borrows/{itemId}/keep`
+
+Since 3.4.0. Keeps the item (see [Keeping](#keeping)). Same `itemId` as for `PUT /plugin/v2/borrows/{itemId}`. Borrows the item first when the user has no copy, with the same checks and errors. Then starts the copy and answers `200` at once with the body of `PUT /plugin/v2/borrows/{itemId}`, with `kept: "copying"`, or `"kept"` when there was nothing to do. Idempotent while copying or kept. Call `GET /plugin/v2/catalog/{libraryId}` or `GET /plugin/v2/received/{itemId}` again to follow the progress.
+
+Errors, besides those of borrowing: `403 not_keepable` when the library does not allow keeping, the user's copy is a hardlink borrow or a share, or the user sees another user's copy; `507 insufficient_space` when the borrower's library has less free space than the item's size plus 1 GiB. Older sidecars answer `404 not_found`: hide Keep then.
 
 ### `GET /plugin/v2/received/{itemId}`
 
@@ -330,10 +349,11 @@ Whether an item in a library the acting user can open is a copy. `itemId` is the
 ```json
 {"itemId": "fedcba9876543210fedcba9876543210", "kind": "movie", "borrowed": true,
  "from": null, "by": {"id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "name": "Bob"}, "canReturn": true,
+ "kept": null,
  "library": {"id": "11111111111111111111111111111111", "name": "Movies Alice"}}
 ```
 
-`from` is the user who shared it, or `null` for a borrow. `by` is the copy's recipient. `library` is the library of the original, or `null` if it is no longer in the sidecar's configuration. Answers `404 not_received` when the item is not a copy.
+`from` is the user who shared it, or `null` for a borrow. `by` is the copy's recipient. `library` is the library of the original, or `null` if it is no longer in the sidecar's configuration. `kept` (since 3.4.0): this copy's [keeping](#keeping) state. Keep is offered in the catalog only. Answers `404 not_received` when the item is not a copy.
 
 ### `DELETE /plugin/v2/received/{itemId}`
 
@@ -361,6 +381,7 @@ Every error has the same body:
 | 403 | `not_participant` | Item routes: the acting user owns no movie or series library |
 | 403 | `not_owner` | The item is outside the libraries the user owns, or it is a copy the user received, or (return) a copy the user may not remove |
 | 403 | `owner_editing_disabled` | `/me/libraries`: the administrator turned owner editing off |
+| 403 | `not_keepable` | Keeping: the library does not allow keeping, or the copy cannot be kept (see [Keeping](#keeping)) |
 | 403 | `not_lendable` | Borrowing: the library or item is not lent to the acting user |
 | 404 | `item_unavailable` | The item does not exist or the user cannot see it |
 | 404 | `original_missing` | Share and borrow: the original media is gone |
@@ -373,6 +394,7 @@ Every error has the same body:
 | 500 | `internal_error` | Unexpected sidecar error. Details are in the sidecar logs |
 | 502 | `jellyfin_unavailable` | The sidecar cannot reach Jellyfin, or Jellyfin answered unexpectedly |
 | 503 | `not_ready` | Users and libraries have not been read from Jellyfin yet |
+| 507 | `insufficient_space` | Keeping: not enough free space in the borrower's library. `message` says how much is needed |
 
 Unknown routes answer `404` with code `not_found`. Treat any other code as a generic error and show its `message`.
 
@@ -381,7 +403,8 @@ Unknown routes answer `404` with code `not_found`. Treat any other code as a gen
 The plugin relies on these, so they are part of the contract and change only with a new major version:
 
 - The first share into a library folder creates a regular file named `.jellyfin-share` directly in that folder. It stays there after the last share is removed.
-- A copy is created directly inside a library folder of its recipient, under the original entry's name: a symlink to the original in symlink mode, or a folder or file of hardlinks in hardlink mode. So a symlink directly inside a folder holding `.jellyfin-share` is a symlink copy.
+- A copy is created directly inside a library folder of its recipient, under the original entry's name: a symlink to the original in symlink mode, or a folder or file of hardlinks in hardlink mode. So a symlink directly inside a folder holding `.jellyfin-share` is a symlink copy. A kept copy (since 3.4.0) is a folder or file of regular files there, like a hardlink copy.
+- Work in progress (staged links, copies being kept) lives in folders named `.jellyfin-share-<hex>` directly inside the library folder. Jellyfin ignores them.
 
 ## Upgrading settings from v1
 

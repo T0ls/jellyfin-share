@@ -193,7 +193,7 @@ def test_a_deleted_users_copy_others_see_is_kept_and_named(carol, client):
     body = ok(call(client, "GET", f"/items/{FILM}", user=ALICE))
     assert row(body, BOB) | {"viewers": None} == {
         "id": BOB, "name": f"deleted user {BOB}", "deleted": True, "shared": True, "borrowed": True,
-        "suspended": False, "via": None, "viewers": None}
+        "suspended": False, "kept": None, "via": None, "viewers": None}
     assert row(body, BOB)["viewers"][0] == {"id": BOB, "name": f"deleted user {BOB}", "deleted": True}
     assert "deleted" not in row(body, CAROL)
     # The owner of the original can still remove it.

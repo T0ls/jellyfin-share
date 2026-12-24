@@ -93,7 +93,7 @@ def test_share_and_unshare_round_trip(make_service, media, mode):
     assert change(1, "bob", "share") == {"shared": True}
     assert target.is_symlink() if mode == "symlink" else (target / "Film.mkv").stat().st_nlink == 2
     assert recipients(1) == [{"id": BOB, "name": "Bob", "shared": True, "borrowed": False, "suspended": False,
-                              "via": None, "viewers": [{"id": BOB, "name": "Bob"}]}]
+                              "kept": None, "via": None, "viewers": [{"id": BOB, "name": "Bob"}]}]
     assert change(1, "bob", "unshare") == {"shared": False}
     assert not os.path.lexists(target)
     assert [update[0] for update in service.state["updates"].values()] == ["Deleted"]
