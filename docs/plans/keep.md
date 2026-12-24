@@ -1,4 +1,4 @@
-# Plan: keep a borrowed copy (status: planned 2026-12-24)
+# Plan: keep a borrowed copy (status: released 2026-12-24 in sidecar 3.4.0 and plugin 0.11.0.0)
 
 Targets sidecar 3.4.0 and plugin 0.11.0.0. The contract is `docs/plugin-api.md` (v2, additive changes only). Where
 this file and that one differ, the API doc wins.
@@ -61,7 +61,8 @@ borrow, so the borrower loses the film. With hardlinks the borrower already keep
   `mode: "copy"` with `keep` state, keeper thread (`process_keeps`, cancelled between files, restarted after a
   restart), `recover_keeps` for an interrupted swap, kept copies never suspended, fields, client Keep button (no
   polling: progress shows when the catalog is reopened) and owner toggle, README. Tests: 182 (tests/test_keep.py).
-  Next: plugin e2e against this working tree.
+  Plugin e2e (run-deletion.sh, real Jellyfin 12.4, symlink mode) green. Released as sidecar v3.4.0 and plugin
+  v0.11.0.0 (plugin commit 102f6a3).
 
 ## To verify while implementing
 
