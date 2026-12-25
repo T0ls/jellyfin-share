@@ -1228,7 +1228,9 @@ class ShareService:
         params = {"userId": loan.info.holders[0], "ParentId": library.id, "Recursive": "true",
                   "IncludeItemTypes": "Movie" if library.kind == "movies" else "Series",
                   "Fields": "Path,ProductionYear", "SortBy": "SortName", "SortOrder": "Ascending",
-                  "StartIndex": start_index, "Limit": limit, "EnableImages": "false", "EnableUserData": "false"}
+                  "StartIndex": start_index, "Limit": limit, "EnableImages": "false", "EnableUserData": "false",
+                  # A box set has no file to link, so grouping into collections would drop its movies.
+                  "CollapseBoxSetItems": "false"}
         if search:
             params["SearchTerm"] = search
         data = self.response_object(self.jellyfin("GET", "/Items", self.api_key, params=params))

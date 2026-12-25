@@ -154,6 +154,7 @@ def test_catalog_items_pages_and_searches(lent, client):
     # Items are read as a user who can open the library, users with access to all libraries first.
     assert service.fake.listed[-1]["userId"] == ADMIN
     assert service.fake.listed[-1]["IncludeItemTypes"] == "Movie"
+    assert service.fake.listed[-1]["CollapseBoxSetItems"] == "false"
     body = ok(call(client, "GET", f"/catalog/{ALICE_MOVIES}", params={"startIndex": 1, "limit": 1}))
     assert [item["id"] for item in body["items"]] == [OTHER] and body["total"] == 2 and body["startIndex"] == 1
     body = ok(call(client, "GET", f"/catalog/{ALICE_MOVIES}", params={"search": " oth "}))
